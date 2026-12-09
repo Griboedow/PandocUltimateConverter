@@ -328,7 +328,8 @@ jobs:
   # ---------------------------------------------------------------------------
   e2e-mw:
     name: E2E tests (MW ${{ matrix.mw }}, PHP ${{ matrix.php }})
-    runs-on: ubuntu-latest
+    # Playwright 1.58.2 cannot install browser dependencies on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
 
     strategy:
       fail-fast: false
