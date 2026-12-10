@@ -5,13 +5,13 @@ declare( strict_types=1 );
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\PandocWrapper;
+use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
 /**
  * Tests for PandocWrapper utility methods that have no MediaWiki dependencies.
- *
- * @covers \MediaWiki\Extension\PandocUltimateConverter\PandocWrapper::deleteDirectory
  */
+#[CoversClass( PandocWrapper::class )]
 class PandocWrapperTest extends TestCase {
 
 	/** @var string Temporary directory used by all tests in this class. */

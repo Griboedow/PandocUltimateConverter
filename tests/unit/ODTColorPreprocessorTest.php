@@ -5,14 +5,14 @@ declare( strict_types=1 );
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\Processors\ODTColorPreprocessor;
+use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
 /**
  * Tests for the private helper methods of ODTColorPreprocessor.
- *
- * @covers \MediaWiki\Extension\PandocUltimateConverter\Processors\ODTColorPreprocessor
  */
+#[CoversClass( ODTColorPreprocessor::class )]
 class ODTColorPreprocessorTest extends TestCase {
 
 	private ODTColorPreprocessor $preprocessor;

@@ -5,14 +5,14 @@ declare( strict_types=1 );
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\Jobs\ConfluenceMigrationJob;
+use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
 /**
  * Unit tests for the Confluence HTML sanitisation logic in ConfluenceMigrationJob.
- *
- * @covers \MediaWiki\Extension\PandocUltimateConverter\Jobs\ConfluenceMigrationJob
  */
+#[CoversClass( ConfluenceMigrationJob::class )]
 class ConfluenceMigrationJobSanitizeTest extends TestCase {
 
 	private ReflectionMethod $sanitize;

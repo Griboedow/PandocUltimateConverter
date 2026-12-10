@@ -3,7 +3,9 @@
          xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
          bootstrap="tests/e2e-bootstrap.php"
          colors="true"
-         failOnWarning="true">
+         failOnWarning="true"
+         failOnPhpunitDeprecation="true"
+         displayDetailsOnPhpunitDeprecations="true">
 
     <testsuites>
         <testsuite name="e2e">

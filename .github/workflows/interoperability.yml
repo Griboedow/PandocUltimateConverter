@@ -10,10 +10,11 @@ jobs:
   client:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
+          package-manager-cache: false
       - run: npm ci && npm test
         working-directory: tests/js
   extensions:
@@ -27,7 +28,7 @@ jobs:
           - { version: '1.45.6', branch: REL1_45, series: '1.45' }
           - { version: '1.46.2', branch: REL1_46, series: '1.46' }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: extension
       - uses: shivammathur/setup-php@v2

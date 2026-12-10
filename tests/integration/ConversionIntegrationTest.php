@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Integration;
 
 use MediaWiki\Extension\PandocUltimateConverter\Tests\Fixtures\DocumentFixtureFactory;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -18,9 +19,8 @@ use PHPUnit\Framework\TestCase;
  *
  * To enable these tests install Pandoc and ensure it is in your PATH, or
  * set the PANDOC_PATH environment variable to the pandoc binary path.
- *
- * @group integration
  */
+#[Group( 'integration' )]
 class ConversionIntegrationTest extends TestCase {
 
 	private string $pandocBin;

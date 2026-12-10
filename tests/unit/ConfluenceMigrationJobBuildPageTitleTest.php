@@ -5,14 +5,14 @@ declare( strict_types=1 );
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\Jobs\ConfluenceMigrationJob;
+use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
 /**
  * Unit tests for ConfluenceMigrationJob::buildPageTitle().
- *
- * @covers \MediaWiki\Extension\PandocUltimateConverter\Jobs\ConfluenceMigrationJob
  */
+#[CoversClass( ConfluenceMigrationJob::class )]
 class ConfluenceMigrationJobBuildPageTitleTest extends TestCase {
 
 	private ReflectionMethod $buildPageTitle;

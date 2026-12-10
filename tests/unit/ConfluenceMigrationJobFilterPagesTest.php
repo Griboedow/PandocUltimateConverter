@@ -5,13 +5,13 @@ declare( strict_types=1 );
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\Jobs\ConfluenceMigrationJob;
+use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
 /**
  * Unit tests for ConfluenceMigrationJob::filterPagesByPatterns().
- *
- * @covers \MediaWiki\Extension\PandocUltimateConverter\Jobs\ConfluenceMigrationJob
  */
+#[CoversClass( ConfluenceMigrationJob::class )]
 class ConfluenceMigrationJobFilterPagesTest extends TestCase {
 
 // -----------------------------------------------------------------------

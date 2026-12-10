@@ -4,6 +4,8 @@ declare( strict_types=1 );
 
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
+use PHPUnit\Framework\Attributes\CoversNothing;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -14,9 +16,8 @@ use PHPUnit\Framework\TestCase;
  *  - A "@metadata" key is present whose value is an object with an
  *    "authors" array.
  *  - Every non-metadata key maps to a plain string value.
- *
- * @coversNothing
  */
+#[CoversNothing]
 class I18nValidationTest extends TestCase {
 
 	/** @return array<string, array{string}> */
@@ -52,7 +53,7 @@ class I18nValidationTest extends TestCase {
 		return $data;
 	}
 
-	/** @dataProvider provideI18nFiles */
+	#[DataProvider( 'provideI18nFiles' )]
 	public function testFileIsValidJson( string $path ): void {
 		$this->assertFileExists( $path );
 
@@ -71,7 +72,7 @@ class I18nValidationTest extends TestCase {
 		);
 	}
 
-	/** @dataProvider provideI18nFiles */
+	#[DataProvider( 'provideI18nFiles' )]
 	public function testFileHasMetadata( string $path ): void {
 		$data = $this->decodeJsonFile( $path );
 		$this->assertNotNull( $data, sprintf( '%s must be valid JSON', basename( $path ) ) );
@@ -96,7 +97,7 @@ class I18nValidationTest extends TestCase {
 		);
 	}
 
-	/** @dataProvider provideI18nFiles */
+	#[DataProvider( 'provideI18nFiles' )]
 	public function testMessageValuesAreStrings( string $path ): void {
 		$data = $this->decodeJsonFile( $path );
 		$this->assertNotNull( $data, sprintf( '%s must be valid JSON', basename( $path ) ) );

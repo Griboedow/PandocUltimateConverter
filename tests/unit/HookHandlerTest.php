@@ -6,6 +6,7 @@ namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\HookHandler;
 use MediaWiki\Hook\SkinTemplateNavigation__UniversalHook;
+use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 
@@ -21,9 +22,8 @@ use ReflectionClass;
  *
  * End-to-end verification that the link actually appears in a rendered wiki
  * page is done by the MediaWiki smoke test in .github/workflows/tests.yml.
- *
- * @covers \MediaWiki\Extension\PandocUltimateConverter\HookHandler
  */
+#[CoversClass( HookHandler::class )]
 class HookHandlerTest extends TestCase {
 
 	// ------------------------------------------------------------------

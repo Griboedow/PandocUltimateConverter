@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\ConfluenceClient;
+use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
@@ -14,9 +15,8 @@ use ReflectionMethod;
  * Network-dependent methods (fetchAllPages, fetchPageBody, …) are not tested
  * here; they belong in integration tests that require a running Confluence
  * instance or a mock HTTP server.
- *
- * @covers \MediaWiki\Extension\PandocUltimateConverter\ConfluenceClient
  */
+#[CoversClass( ConfluenceClient::class )]
 class ConfluenceClientTest extends TestCase {
 
 	// -----------------------------------------------------------------------

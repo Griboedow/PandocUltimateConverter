@@ -5,6 +5,8 @@ declare( strict_types=1 );
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\SpecialPages\SpecialPandocExport;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -12,11 +14,8 @@ use PHPUnit\Framework\TestCase;
  *
  * These methods have no MediaWiki dependencies and can therefore be exercised
  * without a running wiki installation.
- *
- * @covers \MediaWiki\Extension\PandocUltimateConverter\SpecialPages\SpecialPandocExport::sanitizeFilename
- * @covers \MediaWiki\Extension\PandocUltimateConverter\SpecialPages\SpecialPandocExport::buildCombinedWikitext
- * @covers \MediaWiki\Extension\PandocUltimateConverter\SpecialPages\SpecialPandocExport::extractWikilinkTargets
  */
+#[CoversClass( SpecialPandocExport::class )]
 class SpecialPandocExportTest extends TestCase {
 
 	// ------------------------------------------------------------------
@@ -32,7 +31,7 @@ class SpecialPandocExportTest extends TestCase {
 		);
 	}
 
-	/** @dataProvider provideFormatKeys */
+	#[DataProvider( 'provideFormatKeys' )]
 	public function testSupportedFormatsEntryHasRequiredSubKeys( string $formatKey ): void {
 		$info = SpecialPandocExport::SUPPORTED_FORMATS[$formatKey];
 		foreach ( [ 'label', 'pandoc_format', 'ext', 'mime' ] as $subKey ) {
@@ -48,7 +47,7 @@ class SpecialPandocExportTest extends TestCase {
 		}
 	}
 
-	/** @dataProvider provideFormatKeys */
+	#[DataProvider( 'provideFormatKeys' )]
 	public function testSupportedFormatsExtMatchesKey( string $formatKey ): void {
 		$this->assertSame(
 			$formatKey,
@@ -68,7 +67,7 @@ class SpecialPandocExportTest extends TestCase {
 	// sanitizeFilename
 	// ------------------------------------------------------------------
 
-	/** @dataProvider provideSanitizeFilenameInputs */
+	#[DataProvider( 'provideSanitizeFilenameInputs' )]
 	public function testSanitizeFilename( string $input, string $expected ): void {
 		$this->assertSame( $expected, SpecialPandocExport::sanitizeFilename( $input ) );
 	}

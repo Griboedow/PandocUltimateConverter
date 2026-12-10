@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\LlmPolishService;
+use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -13,9 +14,8 @@ use PHPUnit\Framework\TestCase;
  * HTTP calls are intercepted by the TestableLlmPolishService subclass, which
  * overrides the protected httpPost() hook so that no real network requests are
  * made during testing.
- *
- * @covers \MediaWiki\Extension\PandocUltimateConverter\LlmPolishService
  */
+#[CoversClass( LlmPolishService::class )]
 class LlmPolishServiceTest extends TestCase {
 
 	// ------------------------------------------------------------------

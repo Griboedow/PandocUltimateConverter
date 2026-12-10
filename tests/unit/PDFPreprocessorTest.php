@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\Processors\PDFPreprocessor;
+use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
@@ -15,9 +16,8 @@ use ReflectionMethod;
  * Private methods are tested via reflection because they encapsulate clearly
  * defined transformations that are important to verify independently, without
  * requiring external binaries (pdftotext, pdftoppm, tesseract).
- *
- * @covers \MediaWiki\Extension\PandocUltimateConverter\Processors\PDFPreprocessor
  */
+#[CoversClass( PDFPreprocessor::class )]
 class PDFPreprocessorTest extends TestCase {
 
 	private PDFPreprocessor $preprocessor;

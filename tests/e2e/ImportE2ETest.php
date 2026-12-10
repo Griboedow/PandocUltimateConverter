@@ -10,6 +10,7 @@ use MediaWiki\Extension\PandocUltimateConverter\Processors\DOCXColorPreprocessor
 use MediaWiki\Extension\PandocUltimateConverter\Processors\ODTColorPreprocessor;
 use MediaWiki\Extension\PandocUltimateConverter\Processors\PDFPreprocessor;
 use MediaWiki\Extension\PandocUltimateConverter\Tests\Fixtures\DocumentFixtureFactory;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -31,9 +32,8 @@ use PHPUnit\Framework\TestCase;
  * ---------
  * Each test writes its wikitext output to E2E_ARTIFACTS_DIR (defaults to
  * /tmp/pandoc-e2e-artifacts) so that CI can upload them as proof-of-conversion.
- *
- * @group e2e
  */
+#[Group( 'e2e' )]
 class ImportE2ETest extends TestCase {
 
 	private string $pandocBin;

@@ -5,6 +5,8 @@ declare( strict_types=1 );
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\Processors\DOCXColorPreprocessor;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
@@ -14,9 +16,8 @@ use ReflectionMethod;
  * These methods perform pure string/color-mapping operations and are exercised
  * via reflection so they can be verified in isolation without needing a real
  * DOCX file or a running Pandoc binary.
- *
- * @covers \MediaWiki\Extension\PandocUltimateConverter\Processors\DOCXColorPreprocessor
  */
+#[CoversClass( DOCXColorPreprocessor::class )]
 class DOCXColorPreprocessorTest extends TestCase {
 
 	private DOCXColorPreprocessor $preprocessor;
@@ -33,7 +34,7 @@ class DOCXColorPreprocessorTest extends TestCase {
 	// mapDOCXColor — named colours
 	// ------------------------------------------------------------------
 
-	/** @dataProvider namedColorProvider */
+	#[DataProvider( 'namedColorProvider' )]
 	public function testMapDOCXColorKnownNames( string $docxName, string $expectedCss ): void {
 		$result = $this->mapDOCXColor->invoke( $this->preprocessor, $docxName );
 		$this->assertSame( $expectedCss, $result );

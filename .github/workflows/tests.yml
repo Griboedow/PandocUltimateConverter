@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check translation completeness
         run: bash tests/i18n-completeness.sh
@@ -40,7 +40,7 @@ jobs:
           - "8.3"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up PHP ${{ matrix.php }}
         uses: shivammathur/setup-php@v2
@@ -70,7 +70,7 @@ jobs:
           - "3.5"      # recent release
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up PHP
         uses: shivammathur/setup-php@v2
@@ -120,7 +120,7 @@ jobs:
           - { mw: "1.46", mw_branch: "REL1_46", php: "8.3" }
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: extensions/PandocUltimateConverter
 
@@ -342,7 +342,7 @@ jobs:
           - { mw: "1.46", mw_branch: "REL1_46", php: "8.3" }
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: extensions/PandocUltimateConverter
 
@@ -483,9 +483,10 @@ jobs:
           done
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
+          package-manager-cache: false
 
       - name: Install Playwright dependencies
         working-directory: mediawiki/extensions/PandocUltimateConverter/tests/playwright
@@ -511,7 +512,7 @@ jobs:
 
       - name: Upload conversion artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-mw-artifacts-mw-${{ matrix.mw }}
           path: /tmp/pandoc-e2e-artifacts/
@@ -519,7 +520,7 @@ jobs:
 
       - name: Upload Web UI screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ui-screenshots-mw-${{ matrix.mw }}
           path: /tmp/pandoc-ui-screenshots/
@@ -527,7 +528,7 @@ jobs:
 
       - name: Upload extension logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: extension-logs-mw-${{ matrix.mw }}
           path: |
