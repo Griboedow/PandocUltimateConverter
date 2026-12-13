@@ -107,20 +107,28 @@ class LlmPolishService {
 	 * Polish the given wikitext using the configured LLM.
 	 *
 	 * @param string $wikitext
-	 * @return string  Polished wikitext, or the original if the call fails.
-	 * @throws \RuntimeException If the LLM provider is unknown or the API call fails fatally.
+	 * @return string Non-empty polished wikitext.
+	 * @throws \RuntimeException If the provider is unknown, the request fails or the reply is incomplete.
 	 */
 	public function polish( string $wikitext ): string {
 		switch ( $this->provider ) {
 			case self::PROVIDER_OPENAI:
-				return $this->callOpenAi( $wikitext );
+				$text = $this->callOpenAi( $wikitext );
+				break;
 			case self::PROVIDER_CLAUDE:
-				return $this->callClaude( $wikitext );
+				$text = $this->callClaude( $wikitext );
+				break;
 			default:
 				throw new \RuntimeException(
 					"Unknown LLM provider: '{$this->provider}'. Use 'openai' or 'claude'."
 				);
 		}
+
+		// All callers, including background imports, may replace a whole page with this text.
+		if ( !preg_match( '/\S/u', $text ) ) {
+			throw new \RuntimeException( 'LLM returned empty wikitext.' );
+		}
+		return $text;
 	}
 
 	/**
@@ -165,12 +173,22 @@ class LlmPolishService {
 			throw new \RuntimeException( 'OpenAI API error: ' . ( $data['error']['message'] ?? 'unknown error' ) );
 		}
 
-		$content = $data['choices'][0]['message']['content'] ?? null;
-		if ( $content === null ) {
+		$choice = $data['choices'][0] ?? [];
+		// Some compatible endpoints omit finish_reason. Reject explicit early stops even
+		// when the response contains a non-empty prefix of the article.
+		if ( !is_array( $choice )
+			|| ( array_key_exists( 'finish_reason', $choice ) && $choice['finish_reason'] !== 'stop' )
+			|| !empty( $choice['message']['refusal'] )
+		) {
+			throw new \RuntimeException( 'OpenAI API did not complete the cleanup.' );
+		}
+
+		$content = $choice['message']['content'] ?? null;
+		if ( !is_string( $content ) ) {
 			throw new \RuntimeException( 'OpenAI API response missing expected content field.' );
 		}
 
-		return (string)$content;
+		return $content;
 	}
 
 	/**
@@ -209,12 +227,25 @@ class LlmPolishService {
 			throw new \RuntimeException( 'Claude API error: ' . ( $data['error']['message'] ?? 'unknown error' ) );
 		}
 
-		$content = $data['content'][0]['text'] ?? null;
-		if ( $content === null ) {
-			throw new \RuntimeException( 'Claude API response missing expected content field.' );
+		if ( array_key_exists( 'stop_reason', $data ) && $data['stop_reason'] !== 'end_turn' ) {
+			throw new \RuntimeException( 'Claude API did not complete the cleanup.' );
 		}
 
-		return (string)$content;
+		$blocks = $data['content'] ?? null;
+		if ( !is_array( $blocks ) || !$blocks ) {
+			throw new \RuntimeException( 'Claude API response missing expected content field.' );
+		}
+		$content = '';
+		foreach ( $blocks as $block ) {
+			if ( in_array( $block['type'] ?? null, [ 'thinking', 'redacted_thinking' ], true ) ) {
+				continue;
+			}
+			if ( ( $block['type'] ?? 'text' ) !== 'text' || !is_string( $block['text'] ?? null ) ) {
+				throw new \RuntimeException( 'Claude API response missing expected content field.' );
+			}
+			$content .= $block['text'];
+		}
+		return $content;
 	}
 
 	/**
