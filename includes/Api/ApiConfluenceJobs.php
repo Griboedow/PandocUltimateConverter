@@ -6,6 +6,7 @@ namespace MediaWiki\Extension\PandocUltimateConverter\Api;
 
 use ApiBase;
 use MediaWiki\MediaWikiServices;
+use MediaWiki\Title\Title;
 use Wikimedia\Rdbms\IExpression;
 use Wikimedia\Rdbms\LikeValue;
 
@@ -18,6 +19,8 @@ use Wikimedia\Rdbms\LikeValue;
  */
 class ApiConfluenceJobs extends ApiBase {
 
+	private const JOB_LIMIT = 50;
+
 	/** @inheritDoc */
 	public function execute(): void {
 		$this->checkUserRightsAny( 'read' );
@@ -27,7 +30,7 @@ class ApiConfluenceJobs extends ApiBase {
 			$this->dieWithError( 'apierror-mustbeloggedin-generic', 'notloggedin' );
 		}
 
-		$jobs    = self::fetchPendingJobs();
+		$jobs    = self::fetchPendingJobs( $userId );
 		$reports = self::fetchReportPages();
 
 		$this->getResult()->addValue( null, $this->getModuleName(), [
@@ -37,36 +40,62 @@ class ApiConfluenceJobs extends ApiBase {
 	}
 
 	/**
-	 * Query the MediaWiki job table for all pending confluenceMigration jobs.
-	 *
-	 * @return array[]
+	 * Ownership is stored inside the serialized job_params blob. Iterate newest
+	 * first in bounded batches so other users' jobs do not consume the limit.
 	 */
-	public static function fetchPendingJobs(): array {
-		$dbr = MediaWikiServices::getInstance()
-			->getDBLoadBalancer()
-			->getConnection( DB_REPLICA );
+	private static function pendingJobRows(): \Generator {
+		$services = MediaWikiServices::getInstance();
+		// In particular, MediaWiki's SQLite installer puts jobs in a separate
+		// database. The main wiki also has a job table, but it stays empty.
+		$queues = $services->getMainConfig()->get( 'JobTypeConf' );
+		$config = $queues['confluenceMigration'] ?? $queues['default'];
+		$server = $config['server'] ?? null;
+		if ( isset( $server['type'] ) ) {
+			$dbr = $services->getDatabaseFactory()->create( $server['type'], $server );
+		} elseif ( isset( $config['cluster'] ) ) {
+			$dbr = $services->getDBLoadBalancerFactory()->getExternalLB( $config['cluster'] )
+				->getConnection( DB_REPLICA );
+		} else {
+			$dbr = $services->getConnectionProvider()->getReplicaDatabase();
+		}
+		$before = null;
+		do {
+			$query = $dbr->newSelectQueryBuilder()
+				->select( [
+					'job_id', 'job_params', 'job_timestamp', 'job_attempts',
+					'job_token', 'job_token_timestamp',
+				] )
+				->from( 'job' )
+				->where( [ 'job_cmd' => 'confluenceMigration' ] )
+				->orderBy( 'job_id', 'DESC' )
+				->limit( self::JOB_LIMIT )
+				->caller( __METHOD__ );
+			if ( $before !== null ) {
+				$query->andWhere( $dbr->expr( 'job_id', '<', $before ) );
+			}
+			$batchSize = 0;
+			foreach ( $query->fetchResultSet() as $row ) {
+				$batchSize++;
+				$before = (int)$row->job_id;
+				yield $row;
+			}
+		} while ( $batchSize === self::JOB_LIMIT );
+	}
 
-		$res = $dbr->newSelectQueryBuilder()
-			->select( [
-				'job_id',
-				'job_params',
-				'job_timestamp',
-				'job_attempts',
-				'job_token',
-				'job_token_timestamp',
-			] )
-			->from( 'job' )
-			->where( [ 'job_cmd' => 'confluenceMigration' ] )
-			->orderBy( 'job_id', 'DESC' )
-			->limit( 50 )
-			->caller( __METHOD__ )
-			->fetchResultSet();
+	/** @return array[] The current user's most recent queued or running migrations. */
+	public static function fetchPendingJobs( int $userId ): array {
+		if ( $userId <= 0 ) {
+			return [];
+		}
 
 		$jobs = [];
-		foreach ( $res as $row ) {
-			$params = ( (string)$row->job_params !== '' )
-				? unserialize( $row->job_params )
-				: [];
+		foreach ( self::pendingJobRows() as $row ) {
+			// Ignore empty or corrupt entries, and legacy jobs without an owner.
+			$params = @unserialize( (string)$row->job_params, [ 'allowed_classes' => false ] );
+			$owner = is_array( $params ) ? ( $params['userId'] ?? null ) : null;
+			if ( $owner !== $userId && $owner !== (string)$userId ) {
+				continue;
+			}
 
 			// A non-empty job_token means the job runner has claimed it (running).
 			$isRunning = ( (string)$row->job_token !== '' );
@@ -86,6 +115,9 @@ class ApiConfluenceJobs extends ApiBase {
 					? wfTimestamp( TS_ISO_8601, $row->job_token_timestamp )
 					: null,
 			];
+			if ( count( $jobs ) === self::JOB_LIMIT ) {
+				break;
+			}
 		}
 
 		return $jobs;
@@ -98,9 +130,7 @@ class ApiConfluenceJobs extends ApiBase {
 	 */
 	public static function fetchReportPages(): array {
 		$prefix = 'Migration from Confluence - ';
-		$dbr = MediaWikiServices::getInstance()
-			->getDBLoadBalancer()
-			->getConnection( DB_REPLICA );
+		$dbr = MediaWikiServices::getInstance()->getConnectionProvider()->getReplicaDatabase();
 
 		$res = $dbr->newSelectQueryBuilder()
 			->select( [ 'page_id', 'page_title', 'page_touched' ] )
@@ -125,7 +155,7 @@ class ApiConfluenceJobs extends ApiBase {
 				'pageId'    => (int)$row->page_id,
 				'title'     => $title,
 				'datetime'  => $datetime,
-				'url'       => \Title::newFromText( $title )->getLocalURL(),
+				'url'       => Title::newFromText( $title )->getLocalURL(),
 				'touched'   => $row->page_touched
 					? wfTimestamp( TS_ISO_8601, $row->page_touched )
 					: null,

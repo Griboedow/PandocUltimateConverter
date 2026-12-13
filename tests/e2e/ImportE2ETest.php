@@ -64,6 +64,30 @@ class ImportE2ETest extends TestCase {
 		}
 	}
 
+	public function testShellSeparatesDocumentFromWarningsAndRetainsFailureDetails(): void {
+		$cmd = [ PHP_BINARY, '-r', 'fwrite(STDERR, "warning"); echo "article";' ];
+		$result = PandocWrapper::invokeShellRaw( $cmd );
+		$this->assertSame( 0, $result['exitCode'] );
+		$this->assertSame( 'article', $result['output'] );
+		$this->assertSame( 'warning', $result['stderr'] );
+		$this->assertSame( 'article', PandocWrapper::invokeShell( $cmd ) );
+
+		$this->expectException( \RuntimeException::class );
+		$this->expectExceptionMessage( 'failed (exit 7): diagnostic' );
+		PandocWrapper::invokeShell( [ PHP_BINARY, '-r', 'fwrite(STDERR, "diagnostic"); exit(7);' ] );
+	}
+
+	public function testPdfDetectionAndOcrIgnoreStderr(): void {
+		// PHP accepts the same "-q <input>" and "<input> stdout …" argument
+		// shapes as pdftotext and tesseract respectively. Emit noisy diagnostics.
+		$script = $this->tmpDir . '/fake-tool.php';
+		file_put_contents( $script, '<?php fwrite(STDERR, str_repeat("warning", 100)); echo "words";' );
+		$processor = new PDFPreprocessor( 'pdftohtml', PHP_BINARY, 'pdftoppm', PHP_BINARY );
+		$this->assertTrue( $processor->isScannedPdf( $script ) );
+		$ocr = new \ReflectionMethod( $processor, 'ocrPageImage' );
+		$this->assertSame( 'words', $ocr->invoke( $processor, $script ) );
+	}
+
 	// ------------------------------------------------------------------
 	// 1.1  DOCX — colour preservation
 	// ------------------------------------------------------------------

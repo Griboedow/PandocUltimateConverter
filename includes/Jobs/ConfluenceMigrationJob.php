@@ -6,6 +6,7 @@ namespace MediaWiki\Extension\PandocUltimateConverter\Jobs;
 
 use Job;
 use MediaWiki\Extension\PandocUltimateConverter\ConfluenceClient;
+use MediaWiki\Extension\PandocUltimateConverter\ConfluencePageLinks;
 use MediaWiki\Extension\PandocUltimateConverter\LlmPolishService;
 use MediaWiki\Extension\PandocUltimateConverter\PandocWrapper;
 use MediaWiki\Extension\PandocUltimateConverter\Processors\PandocTextPostprocessor;
@@ -136,8 +137,16 @@ class ConfluenceMigrationJob extends Job {
 		$skippedEmpty  = [];
 		$errors        = [];
 
+		// Index all selected pages before conversion, including forward references.
+		$targets = [];
 		foreach ( $pages as $page ) {
-			$pageTitle = $this->buildPageTitle( $page['title'], $targetPrefix );
+			$targets[$page['title']] = $this->buildPageTitle( $page['title'], $targetPrefix );
+		}
+		$links = new ConfluencePageLinks(
+			$spaceKey, $targets, rtrim( $confluenceUrl, '/' ) . ( $client->isCloud() ? '/wiki' : '' )
+		);
+		foreach ( $pages as $page ) {
+			$pageTitle = $targets[$page['title']];
 
 			// Skip if page exists and overwrite is disabled.
 			$titleObj = Title::newFromText( $pageTitle );
@@ -147,14 +156,16 @@ class ConfluenceMigrationJob extends Job {
 			}
 
 			try {
-				$saved = $this->migratePage( $page, $pageTitle, $client, $wrapper, $services, $user, $llmService );
+				$saved = $this->migratePage(
+					$page, $pageTitle, $client, $links, $wrapper, $services, $user, $errors, $llmService
+				);
 				if ( $saved ) {
 					$migratedCount++;
-					$migratedPages[] = $pageTitle;
+					$migratedPages[$page['id']] = $pageTitle;
 				} else {
 					$skippedEmpty[] = $page['title'];
 				}
-			} catch ( \RuntimeException $e ) {
+			} catch ( \Exception $e ) {
 				$errMsg = "Page '{$page['title']}': " . $e->getMessage();
 				wfDebugLog( 'PandocUltimateConverter', "ConfluenceMigrationJob: $errMsg" );
 				$errors[] = $errMsg;
@@ -162,15 +173,13 @@ class ConfluenceMigrationJob extends Job {
 			}
 		}
 
-		$this->notifyDone( $user, $spaceKey, $migratedCount, $errors );
-
 		// Auto-categorization: create MediaWiki categories mirroring the
 		// Confluence page hierarchy.
 		$categoriesCreated = 0;
 		if ( $categorize && $migratedCount > 0 ) {
 			try {
 				$categoriesCreated = $this->applyCategories(
-					$pages, $targetPrefix, $services, $user
+					$pages, $targetPrefix, $services, $user, $migratedPages, $overwrite
 				);
 			} catch ( \RuntimeException $e ) {
 				wfDebugLog( 'PandocUltimateConverter',
@@ -181,6 +190,7 @@ class ConfluenceMigrationJob extends Job {
 		}
 
 		$this->writeReportPage( $spaceKey, $confluenceUrl, $targetPrefix, $migratedCount, $migratedPages, $skippedEmpty, $errors, null, $services, $user, $categoriesCreated );
+		$this->notifyDone( $user, $spaceKey, $migratedCount, $errors );
 
 		return true;
 	}
@@ -193,6 +203,7 @@ class ConfluenceMigrationJob extends Job {
 	 * Migrate a single Confluence page to a MediaWiki page.
 	 *
 	 * @param array{id: string, title: string} $page
+	 * @param string[] &$errors Nonfatal errors to include in the report and notification.
 	 * @param ?LlmPolishService &$llmService Passed by reference; set to null after the first
 	 *   LLM failure to prevent cascading timeouts across all remaining pages.
 	 * @return bool True if the page was saved, false if skipped (empty body).
@@ -202,9 +213,11 @@ class ConfluenceMigrationJob extends Job {
 		array $page,
 		string $pageTitle,
 		ConfluenceClient $client,
+		ConfluencePageLinks $links,
 		PandocWrapper $wrapper,
 		MediaWikiServices $services,
 		mixed $user,
+		array &$errors,
 		?LlmPolishService &$llmService = null
 	): bool {
 		// 1. Fetch Confluence storage-format HTML.
@@ -216,12 +229,17 @@ class ConfluenceMigrationJob extends Job {
 
 		// 2. Pre-process Confluence-specific XML elements to plain HTML so that
 		//    Pandoc can understand the content.
-		$html = $this->sanitizeConfluenceHtml( $html );
+		$html = $this->sanitizeConfluenceHtml( $links->rewrite( $html ) );
 
 		// 3. Write the HTML to a temporary file and run Pandoc on it.
-		$tempFile = tempnam( sys_get_temp_dir(), 'confluence_' ) . '.html';
+		$tempFile = tempnam( sys_get_temp_dir(), 'confluence_' );
+		if ( $tempFile === false ) {
+			throw new \RuntimeException( 'Cannot create temporary file for Confluence conversion.' );
+		}
 		try {
-			file_put_contents( $tempFile, $html );
+			if ( file_put_contents( $tempFile, $html ) !== strlen( $html ) ) {
+				throw new \RuntimeException( 'Cannot write temporary file for Confluence conversion.' );
+			}
 
 			// baseName is used as the prefix for extracted media files.
 			$baseName     = preg_replace( '/[^A-Za-z0-9_\-]/', '_', $page['title'] ) ?: ( 'confluence_page_' . $page['id'] );
@@ -240,7 +258,7 @@ class ConfluenceMigrationJob extends Job {
 			);
 			$imagesVocabulary = array_merge(
 				$imagesVocabulary,
-				$this->migrateAttachments( $page['id'], $client, $wrapper, $pandocOutput['baseName'], $services, $user )
+				$this->migrateAttachments( $page, $client, $wrapper, $pandocOutput['baseName'], $errors )
 			);
 		} finally {
 			PandocWrapper::deleteDirectory( $pandocOutput['mediaFolder'] );
@@ -248,7 +266,7 @@ class ConfluenceMigrationJob extends Job {
 
 		// 5. Post-process wikitext and save the page (first revision — raw conversion).
 		$wikitext = PandocTextPostprocessor::postprocess( $pandocOutput['text'], $imagesVocabulary );
-		$this->savePage( $pageTitle, $wikitext, $services, $user );
+		$this->savePage( $pageTitle, $wikitext, $services, $user, null, empty( $this->params['overwrite'] ) );
 
 		// 6. Optional LLM polish — saved as a second revision so the raw
 		//    conversion is always preserved in page history.
@@ -265,6 +283,7 @@ class ConfluenceMigrationJob extends Job {
 				);
 				// Disable LLM polish for all remaining pages so a single API
 				// connectivity failure doesn't cascade into N × timeout seconds.
+				$errors[] = "AI cleanup failed on '{$page['title']}'. Remaining pages will use the original conversion.";
 				$llmService = null;
 				// The raw conversion is already saved — nothing else to do.
 			}
@@ -276,47 +295,55 @@ class ConfluenceMigrationJob extends Job {
 	/**
 	 * Download Confluence attachments and upload them to the MediaWiki file repository.
 	 *
-	 * Returns a vocabulary map (original filename → MediaWiki file title) that
-	 * can be passed to PandocTextPostprocessor::postprocess().
-	 *
-	 * @return array<string, string>
+	 * @param array{id: string, title: string} $page
+	 * @param string[] &$errors Nonfatal attachment errors, without signed URLs or response bodies.
+	 * @return array<string, string> Vocabulary for PandocTextPostprocessor.
 	 */
 	private function migrateAttachments(
-		string $pageId,
+		array $page,
 		ConfluenceClient $client,
 		PandocWrapper $wrapper,
 		string $baseName,
-		MediaWikiServices $services,
-		mixed $user
+		array &$errors
 	): array {
-		$attachments = $client->fetchAttachments( $pageId );
-		if ( $attachments === [] ) {
-			return [];
-		}
-
-		// Create a temporary directory to hold the downloaded attachments.
-		// Sanitize the page ID to avoid any path traversal concerns.
-		$safePageId = preg_replace( '/[^0-9A-Za-z_\-]/', '', $pageId );
-		$tempDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'confluence_att_' . $safePageId;
-		if ( !is_dir( $tempDir ) ) {
-			mkdir( $tempDir, 0755, true );
-		}
-
+		$vocabulary = [];
 		try {
-			foreach ( $attachments as $attachment ) {
-				$filePath = $tempDir . DIRECTORY_SEPARATOR . $attachment['title'];
+			foreach ( $client->iterateAttachments( $page['id'] ) as $attachment ) {
+				$name = $attachment['title'];
 				try {
-					$fileBytes = $client->downloadFile( $attachment['downloadUrl'] );
-					file_put_contents( $filePath, $fileBytes );
-				} catch ( \RuntimeException $e ) {
-					wfDebugLog( 'PandocUltimateConverter', 'ConfluenceMigrationJob: failed to download attachment "' . $attachment['title'] . '": ' . $e->getMessage() );
+					if ( $attachment['downloadUrl'] === '' || in_array( $name, [ '', '.', '..' ], true )
+						|| strpbrk( $name, "/\\\0" ) !== false
+					) {
+						throw new \RuntimeException( 'Missing download URL or invalid attachment name.' );
+					}
+
+					// Isolate each upload from concurrent jobs and other attachments.
+					$bytes = $client->downloadFile( $attachment['downloadUrl'] );
+					$tempDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'confluence_att_' . bin2hex( random_bytes( 12 ) );
+					if ( !mkdir( $tempDir, 0700 ) ) {
+						throw new \RuntimeException( 'Cannot create attachment directory.' );
+					}
+					try {
+						if ( file_put_contents( $tempDir . DIRECTORY_SEPARATOR . $name, $bytes ) !== strlen( $bytes ) ) {
+							throw new \RuntimeException( 'Cannot write attachment.' );
+						}
+						unset( $bytes );
+						$vocabulary += $wrapper->processImages( $tempDir, $baseName );
+					} finally {
+						PandocWrapper::deleteDirectory( $tempDir );
+					}
+				} catch ( \Exception $e ) {
+					$message = "Page '{$page['title']}': failed to import attachment '$name'.";
+					$errors[] = $message;
+					wfDebugLog( 'PandocUltimateConverter', $message . ' ' . $e->getMessage() );
 				}
 			}
-
-			return $wrapper->processImages( $tempDir, $baseName );
-		} finally {
-			PandocWrapper::deleteDirectory( $tempDir );
+		} catch ( \RuntimeException $e ) {
+			$message = "Page '{$page['title']}': failed to retrieve the complete attachment list.";
+			$errors[] = $message;
+			wfDebugLog( 'PandocUltimateConverter', $message . ' ' . $e->getMessage() );
 		}
+		return $vocabulary;
 	}
 
 	/**
@@ -557,13 +584,16 @@ class ConfluenceMigrationJob extends Job {
 	 * page is placed inside the parent category, producing nested categories.
 	 *
 	 * @param list<array{id: string, title: string, parentId: string|null}> $pages
+	 * @param string[] $migratedPages Titles actually saved by this job, keyed by source ID.
 	 * @return int Number of category pages created/updated.
 	 */
 	private function applyCategories(
 		array $pages,
 		string $targetPrefix,
 		MediaWikiServices $services,
-		mixed $user
+		mixed $user,
+		array $migratedPages,
+		bool $overwrite
 	): int {
 		// Build lookup maps.
 		$pagesById  = [];    // id → page array
@@ -612,17 +642,23 @@ class ConfluenceMigrationJob extends Job {
 			$parentTitle = $wikiTitles[ $parentId ];
 			$categoryTag = "\n[[" . 'Category:' . $parentTitle . ']]';
 
-			// Append category tag to the parent page itself.
-			$this->appendToPage( $parentTitle, $categoryTag, $services, $user, $categorySummary );
-
-			// Append category tag to each direct child page.
-			foreach ( $childrenOf[ $parentId ] as $childId ) {
-				$childTitle = $wikiTitles[ $childId ];
-				$this->appendToPage( $childTitle, $categoryTag, $services, $user, $categorySummary );
+			// Retain the hierarchy of skipped pages, but never edit them.
+			$tagged = false;
+			foreach ( array_merge( [ $parentId ], $childrenOf[ $parentId ] ) as $id ) {
+				if ( isset( $migratedPages[$id] ) ) {
+					$this->appendToPage( $migratedPages[$id], $categoryTag, $services, $user, $categorySummary );
+					$tagged = true;
+				}
+			}
+			if ( !$tagged ) {
+				continue;
 			}
 
 			// Create (or update) the category page.
 			$categoryPageTitle = 'Category:' . $parentTitle;
+			if ( !$overwrite && Title::newFromText( $categoryPageTitle )?->exists() ) {
+				continue;
+			}
 
 			// If this parent is itself a child of another parent that also
 			// has children, nest the category inside the grandparent category.
@@ -634,7 +670,7 @@ class ConfluenceMigrationJob extends Job {
 				$categoryBody = '[[Category:' . $grandparentTitle . ']]';
 			}
 
-			$this->savePage( $categoryPageTitle, $categoryBody, $services, $user, $categorySummary );
+			$this->savePage( $categoryPageTitle, $categoryBody, $services, $user, $categorySummary, !$overwrite );
 			$categoriesCreated++;
 		}
 
@@ -644,9 +680,7 @@ class ConfluenceMigrationJob extends Job {
 	/**
 	 * Append text to an existing wiki page (creates a new revision).
 	 *
-	 * If the page does not exist the append is silently skipped — this can
-	 * happen when the page was skipped during migration (e.g. already existed
-	 * and overwrite was disabled).
+	 * Skip pages deleted since the migration started.
 	 */
 	private function appendToPage(
 		string $pageTitle,
@@ -687,7 +721,8 @@ class ConfluenceMigrationJob extends Job {
 		string $wikitext,
 		MediaWikiServices $services,
 		mixed $user,
-		?string $summary = null
+		?string $summary = null,
+		bool $createOnly = false
 	): void {
 		$title = Title::newFromText( $pageTitle );
 		if ( $title === null ) {
@@ -704,8 +739,11 @@ class ConfluenceMigrationJob extends Job {
 		$pageUpdater->setContent( SlotRecord::MAIN, $content );
 		$pageUpdater->saveRevision(
 			\CommentStoreComment::newUnsavedComment( $summary ),
-			EDIT_INTERNAL
+			EDIT_INTERNAL | ( $createOnly ? EDIT_NEW : 0 )
 		);
+		if ( !$pageUpdater->wasSuccessful() ) {
+			throw new \RuntimeException( "Failed to save page '$pageTitle'." );
+		}
 	}
 
 	// -----------------------------------------------------------------------

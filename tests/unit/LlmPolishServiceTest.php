@@ -6,6 +6,7 @@ namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Unit;
 
 use MediaWiki\Extension\PandocUltimateConverter\LlmPolishService;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -70,6 +71,35 @@ class LlmPolishServiceTest extends TestCase {
 		$svc->polish( 'some wikitext' );
 	}
 
+	public static function incompleteReplies(): iterable {
+		foreach ( [ 'length', 'content_filter', 'tool_calls', null ] as $reason ) {
+			yield 'OpenAI ' . ( $reason ?? 'unfinished' ) => [ 'openai', [ 'choices' => [ [
+				'finish_reason' => $reason, 'message' => [ 'content' => 'Partial article' ],
+			] ] ] ];
+		}
+		yield 'OpenAI refusal' => [ 'openai', [ 'choices' => [ [
+			'finish_reason' => 'stop', 'message' => [ 'content' => 'Sorry', 'refusal' => 'Declined' ],
+		] ] ] ];
+		foreach ( [ 'max_tokens', 'model_context_window_exceeded', 'refusal', 'pause_turn', null ] as $reason ) {
+			yield 'Claude ' . ( $reason ?? 'unfinished' ) => [ 'claude', [
+				'stop_reason' => $reason, 'content' => [ [ 'text' => 'Partial article' ] ],
+			] ];
+		}
+		foreach ( [ '', " \n\t\u{00a0}", [ 'invalid' ] ] as $index => $content ) {
+			yield "OpenAI invalid content $index" => [ 'openai', [
+				'choices' => [ [ 'message' => [ 'content' => $content ] ] ],
+			] ];
+			yield "Claude invalid content $index" => [ 'claude', [ 'content' => [ [ 'text' => $content ] ] ] ];
+		}
+	}
+
+	#[DataProvider( 'incompleteReplies' )]
+	public function testRejectsIncompleteReplies( string $provider, array $response ): void {
+		$svc = new TestableLlmPolishService( $provider, 'key', '', '', '', json_encode( $response ) );
+		$this->expectException( \RuntimeException::class );
+		$svc->polish( 'Complete article' );
+	}
+
 	// ------------------------------------------------------------------
 	// OpenAI — request shape and response parsing
 	// ------------------------------------------------------------------
@@ -112,7 +142,7 @@ class LlmPolishServiceTest extends TestCase {
 
 	public function testOpenAiResponseContentIsReturned(): void {
 		$svc = new TestableLlmPolishService( 'openai', 'key', '', '', '', json_encode( [
-			'choices' => [ [ 'message' => [ 'content' => 'cleaned wikitext' ] ] ],
+			'choices' => [ [ 'finish_reason' => 'stop', 'message' => [ 'content' => 'cleaned wikitext' ] ] ],
 		] ) );
 
 		$result = $svc->polish( 'raw' );
@@ -233,6 +263,19 @@ class LlmPolishServiceTest extends TestCase {
 		$result = $svc->polish( 'raw' );
 
 		$this->assertSame( 'cleaned by claude', $result );
+	}
+
+	public function testClaudeKeepsAllTextBlocksInOrder(): void {
+		$svc = new TestableLlmPolishService( 'claude', 'key', '', '', '', json_encode( [
+			'stop_reason' => 'end_turn',
+			'content' => [
+				[ 'type' => 'thinking', 'thinking' => 'internal' ],
+				[ 'type' => 'text', 'text' => "== Heading ==\n" ],
+				[ 'type' => 'text', 'text' => 'Body' ],
+			],
+		] ) );
+
+		$this->assertSame( "== Heading ==\nBody", $svc->polish( 'raw' ) );
 	}
 
 	public function testClaudeErrorResponseThrows(): void {

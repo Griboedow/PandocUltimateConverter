@@ -236,15 +236,20 @@ HTML;
 	public function testMultiPageTextUsesPageCountForThreshold(): void {
 		// 3 pages (2 form feeds) → threshold = 3 × 50 = 150
 		// Providing 100 chars should still be scanned, 200 chars should not
-		$twoFormFeeds = "\f\f";
-
-		$scannedText    = str_repeat( 'a', 100 ) . $twoFormFeeds;
-		$textBasedText  = str_repeat( 'a', 200 ) . $twoFormFeeds;
+		$scannedText    = str_repeat( 'a', 99 ) . "\f\fb";
+		$textBasedText  = str_repeat( 'a', 199 ) . "\f\fb";
 
 		$this->assertTrue( $this->classify( $scannedText ),
 			'100 chars across 3 pages (threshold 150) should be scanned' );
 		$this->assertFalse( $this->classify( $textBasedText ),
 			'200 chars across 3 pages (threshold 150) should not be scanned' );
+	}
+
+	public function testPopplerPageTerminatorAndUnicodeCharacters(): void {
+		$this->assertFalse( $this->classify( str_repeat( 'a', 50 ) . "\n\f" ) );
+		$this->assertTrue( $this->classify( str_repeat( '字', 49 ) . "\f" ) );
+		$this->assertFalse( $this->classify( str_repeat( 'я', 100 ) . "\f\f" ) );
+		$this->assertTrue( $this->classify( str_repeat( 'я', 99 ) . "\f\f" ) );
 	}
 
 	public function testWhitespaceCharactersDoNotCountTowardsThreshold(): void {

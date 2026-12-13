@@ -128,25 +128,14 @@ class ConfluenceClient {
 			$url .= '?' . http_build_query( $params );
 		}
 
-		$context = $this->makeContext( self::TIMEOUT );
-
-		// phpcs:ignore MediaWiki.Usage.ForbiddenFunctions.file_get_contents
-		$body = file_get_contents( $url, false, $context );
-
-		if ( $body === false ) {
-			throw new \RuntimeException( "Failed to connect to Confluence API: $url" );
-		}
-
-		// Inspect the HTTP status line that PHP stores in this pseudo-global.
-		// phpcs:ignore MediaWiki.NamingConventions.ValidGlobalName.wgPrefix
-		$statusCode = $this->parseStatusCode( $http_response_header ?? [] );
+		[ $statusCode, $body ] = $this->readResponse( $url, $this->makeContext( self::TIMEOUT ) );
 		if ( $statusCode === 401 || $statusCode === 403 ) {
 			throw new \RuntimeException(
 				"Confluence API authentication failed (HTTP $statusCode). " .
 				"Check your email/username and API token/password."
 			);
 		}
-		if ( $statusCode >= 400 ) {
+		if ( $statusCode < 200 || $statusCode >= 300 ) {
 			throw new \RuntimeException( "Confluence API error (HTTP $statusCode): " . substr( $body, 0, 300 ) );
 		}
 
@@ -161,13 +150,28 @@ class ConfluenceClient {
 	}
 
 	/**
+	 * @param resource $context
+	 * @return array{int, string} HTTP status and response body.
+	 */
+	protected function readResponse( string $url, $context ): array {
+		// phpcs:ignore MediaWiki.Usage.ForbiddenFunctions.file_get_contents
+		$body = file_get_contents( $url, false, $context );
+		if ( $body === false ) {
+			throw new \RuntimeException( 'Failed to connect to Confluence.' );
+		}
+		// phpcs:ignore MediaWiki.NamingConventions.ValidGlobalName.wgPrefix
+		return [ $this->parseStatusCode( $http_response_header ?? [] ), $body ];
+	}
+
+	/**
 	 * Extract the numeric HTTP status code from the response header array.
 	 *
 	 * @param string[] $headers The $http_response_header pseudo-array.
 	 */
 	private function parseStatusCode( array $headers ): int {
-		foreach ( $headers as $header ) {
-			if ( preg_match( '/HTTP\/\S+\s+(\d{3})/', $header, $m ) ) {
+		// PHP appends a new status line for each followed redirect.
+		foreach ( array_reverse( $headers ) as $header ) {
+			if ( preg_match( '/^HTTP\/\S+\s+(\d{3})/', $header, $m ) ) {
 				return (int)$m[1];
 			}
 		}
@@ -250,43 +254,59 @@ class ConfluenceClient {
 	/**
 	 * Fetch the list of file attachments for a given Confluence page.
 	 *
-	 * Returns an empty array on error rather than throwing, so a failed
-	 * attachment fetch does not abort the entire migration.
-	 *
 	 * @param string $pageId The Confluence page ID.
 	 * @return list<array{id: string, title: string, downloadUrl: string, mediaType: string}>
+	 * @throws \RuntimeException On API error.
 	 */
 	public function fetchAttachments( string $pageId ): array {
-		try {
-			$data = $this->get( "/content/$pageId/child/attachment", [
-				'limit' => '50',
-			] );
-		} catch ( \RuntimeException $e ) {
-			wfDebugLog( 'PandocUltimateConverter', 'Confluence: failed to fetch attachments for ' . $pageId . ': ' . $e->getMessage() );
-			return [];
-		}
+		return iterator_to_array( $this->iterateAttachments( $pageId ), false );
+	}
 
-		$attachments = [];
-		foreach ( $data['results'] ?? [] as $result ) {
-			$downloadPath = $result['_links']['download'] ?? null;
-			if ( $downloadPath === null ) {
-				continue;
+	/**
+	 * Stream batches so the job can keep the files from earlier batches if a later request fails.
+	 *
+	 * @return \Generator<int, array{id: string, title: string, downloadUrl: string, mediaType: string}>
+	 */
+	public function iterateAttachments( string $pageId ): \Generator {
+		$start = 0;
+		$seen = [];
+		$base = $this->isCloud ? $this->baseUrl . '/wiki' : $this->baseUrl;
+		do {
+			$data = $this->get( "/content/$pageId/child/attachment", [
+				'start' => (string)$start,
+				'limit' => (string)self::PAGINATION_LIMIT,
+			] );
+			$results = $data['results'] ?? null;
+			if ( !is_array( $results ) ) {
+				throw new \RuntimeException( 'Missing Confluence attachment list.' );
 			}
 
-			// Build the absolute download URL (Cloud prepends /wiki to the link).
-			$downloadUrl = $this->isCloud
-				? $this->baseUrl . '/wiki' . $downloadPath
-				: $this->baseUrl . $downloadPath;
+			$previousCount = count( $seen );
+			foreach ( $results as $result ) {
+				if ( !isset( $result['id'], $result['title'] ) ) {
+					throw new \RuntimeException( 'Invalid Confluence attachment.' );
+				}
+				$id = (string)$result['id'];
+				if ( isset( $seen[$id] ) ) {
+					continue;
+				}
+				$seen[$id] = true;
+				$downloadPath = $result['_links']['download'] ?? '';
+				yield [
+					'id'          => $id,
+					'title'       => (string)$result['title'],
+					'downloadUrl' => $downloadPath === '' ? '' : $base . $downloadPath,
+					'mediaType'   => (string)( $result['metadata']['mediaType'] ?? 'application/octet-stream' ),
+				];
+			}
 
-			$attachments[] = [
-				'id'          => (string)$result['id'],
-				'title'       => (string)$result['title'],
-				'downloadUrl' => $downloadUrl,
-				'mediaType'   => (string)( $result['metadata']['mediaType'] ?? 'application/octet-stream' ),
-			];
-		}
-
-		return $attachments;
+			$fetched = count( $results );
+			$start += $fetched;
+			$hasNext = !empty( $data['_links']['next'] );
+			if ( ( $fetched || $hasNext ) && count( $seen ) === $previousCount ) {
+				throw new \RuntimeException( 'Confluence attachment pagination did not advance.' );
+			}
+		} while ( $hasNext || $fetched === self::PAGINATION_LIMIT );
 	}
 
 	/**
@@ -312,10 +332,9 @@ class ConfluenceClient {
 			],
 		] );
 
-		// phpcs:ignore MediaWiki.Usage.ForbiddenFunctions.file_get_contents
-		$data = file_get_contents( $url, false, $context );
-		if ( $data === false ) {
-			throw new \RuntimeException( "Failed to download Confluence file: $url" );
+		[ $statusCode, $data ] = $this->readResponse( $url, $context );
+		if ( $statusCode < 200 || $statusCode >= 300 ) {
+			throw new \RuntimeException( "Failed to download Confluence file (HTTP $statusCode)." );
 		}
 
 		return $data;
