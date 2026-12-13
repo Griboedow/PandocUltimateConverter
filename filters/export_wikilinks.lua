@@ -30,7 +30,9 @@ function Pandoc(doc)
     end
 
     local function resolve(link)
-        if link.title ~= 'wikilink' then return end
+        -- Newer Pandoc readers mark wikilinks with a class and use the label
+        -- as the title. Older readers put the marker in the title itself.
+        if link.title ~= 'wikilink' and not link.classes:includes('wikilink') then return end
         local key = normalize(link.target:gsub('^:', ''))
         if key:sub(1, 1) == '#' and page then key = page .. key end
         local id = targets[key]
