@@ -519,6 +519,7 @@ class SpecialPandocExport extends PandocSpecialPage {
 		$mediaDir = $workDir . DIRECTORY_SEPARATOR . 'media';
 		mkdir( $mediaDir, 0755, true );
 
+		$chapters = [];
 		$wikitexts = [];
 		$parser        = $this->mwServices->getParser();
 		$parserOptions = \ParserOptions::newFromAnon();
@@ -528,9 +529,16 @@ class SpecialPandocExport extends PandocSpecialPage {
 			// Expand templates / parser functions while keeping the result as wikitext
 			// so that {{TemplateName}} and {{#if:…}} are resolved before Pandoc sees them.
 			$title    = Title::newFromText( $pageName );
+			$chapters[$title->getPrefixedDBkey()] = $pageName;
 			$wikitext = $parser->preprocess( $wikitext, $title, $parserOptions );
-		
 			$wikitexts[] = $this->gatherImages( $wikitext, $mediaDir );
+		}
+
+		// The full set of titles is needed to resolve forward links as well.
+		if ( count( $pages ) > 1 ) {
+			foreach ( $wikitexts as $i => $wikitext ) {
+				$wikitexts[$i] = self::resolveChapterAliases( $wikitext, $chapters );
+			}
 		}
 
 		$combinedWikitext = self::buildCombinedWikitext( $pages, $wikitexts, true );
@@ -762,6 +770,37 @@ class SpecialPandocExport extends PandocSpecialPage {
 		}
 
 		return $content->getText();
+	}
+
+	/**
+	 * Use this wiki's namespace and capitalization rules to match the chapter
+	 * headings passed to Pandoc. Keep the original label on unpiped links.
+	 *
+	 * @param array<string,string> $chapters Prefixed DB key to heading text.
+	 */
+	private static function resolveChapterAliases( string $wikitext, array $chapters ): string {
+		return preg_replace_callback(
+			'~<(nowiki|pre|syntaxhighlight|source|code)\b[^>]*>.*?</\1>(*SKIP)(*F)'
+				. '|\[\[([^|\[\]#\n]+)(#[^|\[\]\n]*)?(\||\]\])~si',
+			static function ( array $m ) use ( $chapters ): string {
+				$target = trim( $m[2] );
+				$title = Title::newFromText( $target );
+				if ( !$title || $title->isExternal() ) {
+					return $m[0];
+				}
+				$page = $chapters[$title->getPrefixedDBkey()] ?? null;
+				$colon = str_starts_with( $target, ':' );
+				if ( $page === null
+					|| ( !$colon && in_array( $title->getNamespace(), [ NS_CATEGORY, NS_FILE ], true ) )
+					|| str_replace( '_', ' ', ltrim( $target, ':' ) ) === str_replace( '_', ' ', $page )
+				) {
+					return $m[0];
+				}
+				$label = $m[4] === '|' ? '' : '|' . $m[2] . $m[3];
+				return '[[' . ( $colon ? ':' : '' ) . $page . $m[3] . $label . $m[4];
+			},
+			$wikitext
+		) ?? $wikitext;
 	}
 
 	/**
