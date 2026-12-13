@@ -44,7 +44,20 @@ class ApiConfluenceJobs extends ApiBase {
 	 * first in bounded batches so other users' jobs do not consume the limit.
 	 */
 	private static function pendingJobRows(): \Generator {
-		$dbr = MediaWikiServices::getInstance()->getConnectionProvider()->getReplicaDatabase();
+		$services = MediaWikiServices::getInstance();
+		// In particular, MediaWiki's SQLite installer puts jobs in a separate
+		// database. The main wiki also has a job table, but it stays empty.
+		$queues = $services->getMainConfig()->get( 'JobTypeConf' );
+		$config = $queues['confluenceMigration'] ?? $queues['default'];
+		$server = $config['server'] ?? null;
+		if ( isset( $server['type'] ) ) {
+			$dbr = $services->getDatabaseFactory()->create( $server['type'], $server );
+		} elseif ( isset( $config['cluster'] ) ) {
+			$dbr = $services->getDBLoadBalancerFactory()->getExternalLB( $config['cluster'] )
+				->getConnection( DB_REPLICA );
+		} else {
+			$dbr = $services->getConnectionProvider()->getReplicaDatabase();
+		}
 		$before = null;
 		do {
 			$query = $dbr->newSelectQueryBuilder()

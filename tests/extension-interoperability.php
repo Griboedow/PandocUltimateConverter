@@ -126,7 +126,7 @@ class PandocInteroperability extends Maintenance {
 		$first = "Guide$run/Steps";
 		$second = "Guide$run:Steps";
 		$this->api( $admin, [ 'action' => 'edit', 'title' => $first,
-			'text' => "Alpha [[$second|continue]]\n\n[[File:$image|thumb|Diagram]]" ] );
+			'text' => "Alpha [[$second|continue]]\n\n[[file:$image|thumb|Diagram]]" ] );
 		$this->api( $admin, [ 'action' => 'edit', 'title' => $second, 'text' => "Beta [[$first|back]]" ] );
 		$export = new SpecialPandocExport();
 		$file = ( new ReflectionMethod( $export, 'doExport' ) )->invoke( $export, [ $first, $second ], 'html' );

@@ -530,8 +530,7 @@ class SpecialPandocExport extends PandocSpecialPage {
 			$title    = Title::newFromText( $pageName );
 			$wikitext = $parser->preprocess( $wikitext, $title, $parserOptions );
 		
-			$wikitexts[] = $wikitext;
-			$this->gatherImages( $wikitext, $mediaDir );
+			$wikitexts[] = $this->gatherImages( $wikitext, $mediaDir );
 		}
 
 		$combinedWikitext = self::buildCombinedWikitext( $pages, $wikitexts, true );
@@ -782,7 +781,8 @@ class SpecialPandocExport extends PandocSpecialPage {
 	 * @param string $wikitext
 	 * @param string $mediaDir Absolute path to the temp media directory.
 	 */
-	private function gatherImages( string $wikitext, string $mediaDir ): void {
+	private function gatherImages( string $wikitext, string $mediaDir ): string {
+		$embeds = [];
 		// Use the static helper to extract candidate file-link targets (those with a ":").
 		// Title::newFromText() then does the authoritative namespace validation.
 		$candidates = self::extractWikilinkTargets( $wikitext );
@@ -829,6 +829,11 @@ class SpecialPandocExport extends PandocSpecialPage {
 			$rawName         = $title->getText();
 			$nameSpaces      = $rawName;
 			$nameUnderscores = str_replace( ' ', '_', $rawName );
+			// Pandoc treats localized and lowercase file aliases as ordinary
+			// links. Normalize verified embeds, leaving [[:File:...]] links alone.
+			if ( $ns === NS_FILE && !str_starts_with( $rawLink, ':' ) ) {
+				$embeds[$rawLink] = 'File:' . $nameUnderscores;
+			}
 
 			foreach ( array_unique( [ $nameSpaces, $nameUnderscores ] ) as $destName ) {
 				$destPath = $mediaDir . DIRECTORY_SEPARATOR . $destName;
@@ -840,6 +845,15 @@ class SpecialPandocExport extends PandocSpecialPage {
 				}
 			}
 		}
+		if ( !$embeds ) {
+			return $wikitext;
+		}
+		return preg_replace_callback(
+			'~<(nowiki|pre|syntaxhighlight|source|code)\b[^>]*>.*?</\1>(*SKIP)(*F)|\[\[([^|\[\]#\n]+)(?=\||\]\])~si',
+			static fn ( array $m ): string => isset( $embeds[trim( $m[2] )] )
+				? '[[' . $embeds[trim( $m[2] )] : $m[0],
+			$wikitext
+		) ?? $wikitext;
 	}
 
 	/**

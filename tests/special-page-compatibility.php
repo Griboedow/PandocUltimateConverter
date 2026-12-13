@@ -32,7 +32,11 @@ class PandocSpecialPageCompatibility extends Maintenance {
 	/** Exercise both listing paths with the actual SQLite job table on the disposable wiki. */
 	private function checkMigrationJobs( $admin, $anonymous ): void {
 		$services = MediaWikiServices::getInstance();
-		$db = $services->getConnectionProvider()->getPrimaryDatabase();
+		$queues = $services->getMainConfig()->get( 'JobTypeConf' );
+		$server = ( $queues['confluenceMigration'] ?? $queues['default'] )['server'] ?? null;
+		$db = isset( $server['type'] )
+			? $services->getDatabaseFactory()->create( $server['type'], $server )
+			: $services->getConnectionProvider()->getPrimaryDatabase();
 		$fixture = [ 'job_cmd' => 'confluenceMigration', 'job_title' => 'PucJobs' . bin2hex( random_bytes( 6 ) ) ];
 		$owner = $admin->getId();
 		$rows = [];
@@ -49,6 +53,9 @@ class PandocSpecialPageCompatibility extends Maintenance {
 		}
 		try {
 			$db->newInsertQueryBuilder()->insertInto( 'job' )->rows( $rows )->caller( __METHOD__ )->execute();
+			// Check the fixture against the queue actually used by MediaWiki's job runner.
+			$queue = $services->getJobQueueGroup()->get( 'confluenceMigration' );
+			$this->check( $queue->getSize() >= 53, 'Test rows must be visible to MediaWiki.' );
 			$expected = [ 'TEST53', 'TEST0' ];
 			foreach ( [ $admin, $anonymous ] as $user ) {
 				$page = $services->getSpecialPageFactory()->getPage( 'ConfluenceMigration' );

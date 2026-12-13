@@ -361,7 +361,9 @@ class PandocWrapper
             }
             try {
                 // A concurrent import may have used this name after findBySha1().
-                $image->load( IDBAccessObject::READ_LATEST );
+                // The interface moved into Wikimedia\Rdbms in MediaWiki 1.43.
+                $image->load( interface_exists( IDBAccessObject::class )
+                    ? IDBAccessObject::READ_LATEST : \IDBAccessObject::READ_LATEST );
                 if ( $image->exists() ) {
                     if ( $image->getSha1() === $sha1 ) {
                         return $image->getName();
