@@ -30,6 +30,31 @@ class DOCXColorPreprocessorTest extends TestCase {
 		$this->normalizeDOCXColor = new ReflectionMethod( DOCXColorPreprocessor::class, 'normalizeDOCXColor' );
 	}
 
+	public function testRepackageKeepsNestedPathsWhenTempPathExpands(): void {
+		$dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'puc-repack-' . bin2hex( random_bytes( 6 ) );
+		$word = $dir . DIRECTORY_SEPARATOR . 'word';
+		$file = $word . DIRECTORY_SEPARATOR . 'document.xml';
+		mkdir( $word, 0700, true );
+		try {
+			file_put_contents( $file, 'content' );
+			// A dot segment changes the length of realpath() on all platforms.
+			$repack = new ReflectionMethod( $this->preprocessor, 'repackageDir' );
+			$repack->invoke( $this->preprocessor, $dir . DIRECTORY_SEPARATOR . '.', $dir . '.zip' );
+			$zip = new \ZipArchive();
+			$this->assertTrue( $zip->open( $dir . '.zip' ) );
+			$content = $zip->getFromName( 'word/document.xml' );
+			$zip->close();
+			$this->assertSame( 'content', $content );
+		} finally {
+			if ( is_file( $dir . '.zip' ) ) {
+				unlink( $dir . '.zip' );
+			}
+			unlink( $file );
+			rmdir( $word );
+			rmdir( $dir );
+		}
+	}
+
 	// ------------------------------------------------------------------
 	// mapDOCXColor — named colours
 	// ------------------------------------------------------------------

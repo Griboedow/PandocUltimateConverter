@@ -83,12 +83,10 @@ abstract class AbstractColorPreprocessor
         );
         foreach ( $files as $file ) {
             if ( !$file->isDir() ) {
-                $absPath      = $file->getRealPath();
-                $relativePath = str_replace(
-                    DIRECTORY_SEPARATOR, '/',
-                    substr( $absPath, strlen( $sourceDir ) + 1 )
-                );
-                $zip->addFile( $absPath, $relativePath );
+                // Resolving a Windows short name or symlink changes the length of
+                // the source prefix. Use the iterator's relative archive path.
+                $entry = $files->getSubIterator()->getSubPathname();
+                $zip->addFile( $file->getPathname(), str_replace( DIRECTORY_SEPARATOR, '/', $entry ) );
             }
         }
         $zip->close();

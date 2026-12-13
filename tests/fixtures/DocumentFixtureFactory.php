@@ -527,7 +527,9 @@ XML
 		$result = [];
 		foreach ( new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $dir ) ) as $file ) {
 			if ( $file->isFile() ) {
-				$result[] = $file->getRealPath();
+				// Keep the same prefix as $dir even when TEMP is a Windows
+				// short name or a symlink. Callers strip that literal prefix.
+				$result[] = $file->getPathname();
 			}
 		}
 		return $result;
