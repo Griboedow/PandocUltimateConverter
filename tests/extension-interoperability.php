@@ -125,15 +125,30 @@ class PandocInteroperability extends Maintenance {
 	private function checkExport( $admin, string $run, string $image ): void {
 		$first = "Guide$run/Steps";
 		$second = "Guide$run:Steps";
+		$alias = lcfirst( $second );
 		$this->api( $admin, [ 'action' => 'edit', 'title' => $first,
-			'text' => "Alpha [[$second|continue]]\n\n[[file:$image|thumb|Diagram]]" ] );
-		$this->api( $admin, [ 'action' => 'edit', 'title' => $second, 'text' => "Beta [[$first|back]]" ] );
+			'text' => "Alpha [[$second|continue]] [[$alias|next]] [[$alias#Steps]]\n\n"
+				. "<nowiki>[[$alias#Steps]]</nowiki>\n\n[[file:$image|thumb|Diagram]]" ] );
+		$this->api( $admin, [ 'action' => 'edit', 'title' => $second, 'text' => "== Steps ==\nBeta [[$first|back]]" ] );
 		$export = new SpecialPandocExport();
 		$file = ( new ReflectionMethod( $export, 'doExport' ) )->invoke( $export, [ $first, $second ], 'html' );
 		try {
 			$html = file_get_contents( $file );
 			$this->check( str_contains( $html, 'src="data:image/png;base64,' ), 'HTML includes local image bytes' );
-			$this->check( substr_count( $html, 'href="#' ) === 2, 'Combined export links both chapters' );
+			$dom = new DOMDocument();
+			$dom->loadHTML( $html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING );
+			$links = [];
+			foreach ( $dom->getElementsByTagName( 'a' ) as $link ) {
+				$links[$link->textContent] = $link->getAttribute( 'href' );
+			}
+			$this->check( str_starts_with( $links['continue'], '#' ) && str_starts_with( $links['back'], '#' )
+				&& $links['continue'] !== $links['back'], 'Combined export links both chapters' );
+			$samePage = Title::newFromText( $alias )->equals( Title::newFromText( $second ) );
+			$this->check( $links['next'] === ( $samePage ? $links['continue'] : $alias ),
+				'Chapter links honor MediaWiki capitalization' );
+			$this->check( $links["$alias#Steps"] === ( $samePage ? '#steps' : "$alias#Steps" ),
+				'Unpiped chapter links keep the label and section' );
+			$this->check( str_contains( $html, "[[$alias#Steps]]" ), 'Literal links stay unchanged' );
 		} finally {
 			PandocWrapper::deleteDirectory( dirname( $file ) );
 		}

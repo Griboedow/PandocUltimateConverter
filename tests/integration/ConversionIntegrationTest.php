@@ -4,7 +4,12 @@ declare( strict_types=1 );
 
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Integration;
 
+use MediaWiki\Extension\PandocUltimateConverter\ConfluenceClient;
 use MediaWiki\Extension\PandocUltimateConverter\ConfluencePageLinks;
+use MediaWiki\Extension\PandocUltimateConverter\Jobs\ConfluenceMigrationJob;
+use MediaWiki\Extension\PandocUltimateConverter\PandocWrapper;
+use MediaWiki\Extension\PandocUltimateConverter\Processors\PandocTextPostprocessor;
+use MediaWiki\Title\Title;
 use MediaWiki\Extension\PandocUltimateConverter\Tests\Fixtures\DocumentFixtureFactory;
 use MediaWiki\Extension\PandocUltimateConverter\SpecialPages\SpecialPandocExport;
 use PHPUnit\Framework\Attributes\Group;
@@ -73,6 +78,39 @@ class ConversionIntegrationTest extends TestCase {
 		// Mediawiki table syntax
 		$this->assertMatchesRegularExpression( '/\{\|.*wikitable|\{\|/si', $output,
 			'Table syntax should be present' );
+	}
+
+	public function testConfluenceAttachmentNameSurvivesPandoc(): void {
+		$job = new ConfluenceMigrationJob( Title::newMainPage(), [] );
+		$sanitize = new \ReflectionMethod( $job, 'sanitizeConfluenceHtml' );
+		$source = '<ac:image><ri:attachment ri:filename="Plan A &amp; B+100%.png" /></ac:image>';
+		$file = $this->tmpDir . '/article.html';
+		file_put_contents( $file, $sanitize->invoke( $job, $source ) );
+		$output = $this->runPandoc( [
+			$this->pandocBin, '--from=html', '--to=mediawiki', '--extract-media=' . $this->tmpDir, $file,
+		] );
+
+		// The HTML contains an entity, while the attachment API returns the actual name.
+		$name = 'Plan A & B+100%.png';
+		$client = $this->createMock( ConfluenceClient::class );
+		$client->method( 'iterateAttachments' )->willReturnCallback( static function () use ( $name ) {
+			yield [ 'title' => $name, 'downloadUrl' => 'https://example.test/1' ];
+		} );
+		$client->method( 'downloadFile' )->willReturn( 'fixture' );
+		$wrapper = $this->createMock( PandocWrapper::class );
+		$wrapper->method( 'processImages' )->willReturnCallback( function ( $dir ) use ( $name ) {
+			$this->assertFileExists( $dir . '/' . $name );
+			return [ $dir . '/' . $name => 'Existing.png' ];
+		} );
+		$errors = [];
+		$migrate = new \ReflectionMethod( $job, 'migrateAttachments' );
+		$files = $migrate->invokeArgs( $job, [
+			[ 'id' => '1', 'title' => 'Guide' ], $client, $wrapper, 'Guide', &$errors,
+		] );
+		$this->assertSame( [], $errors );
+		$text = PandocTextPostprocessor::postprocess( $output, $files );
+		$this->assertStringContainsString( '[[File:Existing.png]]', $text );
+		$this->assertStringNotContainsString( '[[File:Plan', $text );
 	}
 
 	public function testConfluencePageAndSectionLinksSurvivePandoc(): void {

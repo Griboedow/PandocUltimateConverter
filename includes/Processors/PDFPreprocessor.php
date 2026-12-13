@@ -186,13 +186,15 @@ class PDFPreprocessor {
 	public function processPDFFile( string $pdfPath, string $mediaFolder ): string {
 		$outputPrefix = $mediaFolder . DIRECTORY_SEPARATOR . 'pdf_output';
 
+		// In simple mode -noframes already puts every page in one HTML file.
+		// Adding -s switches Poppler to a layout that references a full-page
+		// background bitmap, even for text-only pages, hiding the original images.
 		$cmd = [
 			$this->pdfToHtmlPath,
-			'-noframes',        // Single HTML file instead of frameset
+			'-noframes',
 			'-enc', 'UTF-8',    // Proper encoding
 			'-fmt', 'png',      // Extract images as PNG
 			'-nodrm',           // Handle copy-protected PDFs
-			'-s',               // Generate single HTML file
 			$pdfPath,
 			$outputPrefix,
 		];
@@ -204,7 +206,7 @@ class PDFPreprocessor {
 
 		PandocWrapper::invokeShell( $cmd );
 
-		// pdftohtml with -noframes -s produces <prefix>.html
+		// pdftohtml with -noframes produces <prefix>.html
 		$htmlFile = $outputPrefix . '.html';
 		if ( !file_exists( $htmlFile ) ) {
 			// Some versions produce <prefix>-html.html instead
@@ -305,8 +307,16 @@ class PDFPreprocessor {
 			$html
 		);
 
-		// Replace <br/> variants with plain newlines
-		$html = preg_replace( '/<br\s*\/?>/', "\n", $html );
+		// Simple HTML uses <br/> as its only line boundary. Turning these into
+		// whitespace would let Pandoc join a heading to the next paragraph.
+		if ( preg_match( '~<p\b~i', $html ) ) {
+			$html = preg_replace( '/<br\s*\/?>/', "\n", $html );
+		} else {
+			$html = preg_replace( '~<br\s*/?>\s*(?=<hr\b)~i', '', $html );
+		}
+
+		// Poppler adds a rule after every page. Only keep separators between pages.
+		$html = preg_replace( '~<hr\s*/?>\s*(?=</body>)~i', '', $html );
 
 		file_put_contents( $htmlFile, $html );
 	}

@@ -189,18 +189,30 @@ class ImportE2ETest extends TestCase {
 		$htmlFile = $preprocessor->processPDFFile( $pdfFile, $this->tmpDir );
 		$this->assertFileExists( $htmlFile, 'pdftohtml should produce an HTML file' );
 
-		// Step 2: HTML → MediaWiki wikitext via Pandoc
+		// Keep Poppler's work files separate from the files offered for wiki upload.
+		$mediaDir = $this->tmpDir . '/media';
 		$wikitextOutput = PandocWrapper::invokeShell( [
 			$this->pandocBin,
 			'--from=html',
 			'--to=mediawiki',
+			'--resource-path=' . $this->tmpDir,
+			'--extract-media=' . $mediaDir,
 			$htmlFile,
 		] );
 
 		// Save artifact
 		file_put_contents( $this->artifactsDir . '/import-pdf-text.mediawiki', $wikitextOutput );
 
-		$this->assertNotEmpty( $wikitextOutput, 'Text-PDF import should produce non-empty wikitext' );
+		$this->assertMatchesRegularExpression(
+			'/Test Document Heading.*Verification.*\nBody text paragraph.*\n-{4,}\n.*Second page with illustration/s',
+			$wikitextOutput
+		);
+		$this->assertDoesNotMatchRegularExpression( '/-{4,}\s*$/', $wikitextOutput );
+		$this->assertSame( 1, substr_count( $wikitextOutput, '[[File:' ), 'Only the embedded image should be imported.' );
+		$images = glob( $mediaDir . '/*.png' );
+		$this->assertCount( 1, $images );
+		$this->assertStringContainsString( basename( $images[0] ), $wikitextOutput );
+		$this->assertSame( [ 3, 2 ], array_slice( getimagesize( $images[0] ), 0, 2 ) );
 	}
 
 	// ------------------------------------------------------------------

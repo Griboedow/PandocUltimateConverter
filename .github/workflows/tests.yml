@@ -92,6 +92,34 @@ jobs:
       - name: Run integration tests
         run: ./vendor/bin/phpunit --testsuite integration
 
+  windows:
+    name: Windows conversion tests (Pandoc 3.7.0.2)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: dom, zip, mbstring, fileinfo
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist
+      - name: Install Pandoc
+        shell: pwsh
+        run: |
+          $version = '3.7.0.2'
+          $archive = "$env:RUNNER_TEMP\pandoc.zip"
+          Invoke-WebRequest "https://github.com/jgm/pandoc/releases/download/$version/pandoc-$version-windows-x86_64.zip" -OutFile $archive
+          Expand-Archive $archive "$env:RUNNER_TEMP\Pandoc tools"
+          $binary = (Get-ChildItem "$env:RUNNER_TEMP\Pandoc tools" -Recurse -Filter pandoc.exe | Select-Object -First 1).FullName
+          & $binary --version
+          "PANDOC_PATH=$binary" >> $env:GITHUB_ENV
+      - name: Exercise Windows paths, links, images and tool diagnostics
+        shell: pwsh
+        run: |
+          php vendor/bin/phpunit --testsuite integration --fail-on-skipped
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          php vendor/bin/phpunit -c phpunit-e2e.xml.dist --filter 'testShellSeparates|testPdfDetectionAndOcr|testDocxColor|testOdtColor' --fail-on-skipped
+
   # ---------------------------------------------------------------------------
   # MediaWiki extension tests — run against multiple MW versions
   #
