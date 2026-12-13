@@ -11,6 +11,7 @@ use MediaWiki\Extension\PandocUltimateConverter\Processors\DOCPreprocessor;
 use MediaWiki\Extension\PandocUltimateConverter\Processors\DOCXColorPreprocessor;
 use MediaWiki\Extension\PandocUltimateConverter\Processors\ODTColorPreprocessor;
 use MediaWiki\Extension\PandocUltimateConverter\Processors\PDFPreprocessor;
+use Wikimedia\Rdbms\IDBAccessObject;
 
 class PandocWrapper
 {
@@ -95,7 +96,11 @@ class PandocWrapper
             if ( $entry === '.' || $entry === '..' ) {
                 continue;
             }
-            $path = realpath( $dir . DIRECTORY_SEPARATOR . $entry );
+            $path = $dir . DIRECTORY_SEPARATOR . $entry;
+            if ( is_link( $path ) ) {
+                continue;
+            }
+            $path = realpath( $path );
             if ( $path === false ) {
                 continue;
             }
@@ -112,26 +117,50 @@ class PandocWrapper
      * Core conversion routine. Dispatches to color preprocessors or Pandoc directly.
      *
      * @param string      $source  File path or URL to convert.
-     * @param string      $baseName  Base name used for the temp media folder and uploaded filenames.
+     * @param string      $baseName  Prefix for uploaded filenames only.
      * @param string|null $format  Explicit input format override (e.g. 'html', 'odt', 'docx').
      * @param bool|null   $useColorProcessors  Override the instance-level flag for testing.
      * @return array{text: string, baseName: string, mediaFolder: string}
      */
     public function convertInternal( string $source, string $baseName, ?string $format = null, ?bool $useColorProcessors = null ): array
     {
-        $useColorProcessors ??= $this->useColorProcessors;
-
-        $mediaFolder = str_replace(
-            [ '/', '\\' ],
-            DIRECTORY_SEPARATOR,
-            $this->tempFolderPath . DIRECTORY_SEPARATOR . $baseName
-        );
-        if ( !is_dir( $mediaFolder ) ) {
-            mkdir( $mediaFolder, 0755, true );
+        // Upload names may be shared by concurrent requests (e.g. two URLs on one host).
+        // Each request owns its own workspace, including on failure.
+        $mediaFolder = $this->createTempDirectory();
+        $workFolder = null;
+        try {
+            $extension = strtolower( pathinfo( $source, PATHINFO_EXTENSION ) );
+            if ( $extension === 'doc' || $extension === 'pdf' || $format === 'pdf' ) {
+                // Keep LibreOffice profiles, intermediate documents and OCR raster files
+                // out of processImages(), which uploads everything in the media directory.
+                $workFolder = $this->createTempDirectory();
+            }
+            $text = $this->convertToWikitext(
+                $source, $format, $useColorProcessors ?? $this->useColorProcessors, $mediaFolder, $workFolder
+            );
+            return [ 'text' => $text, 'baseName' => $baseName, 'mediaFolder' => $mediaFolder ];
+        } catch ( \Throwable $e ) {
+            self::deleteDirectory( $mediaFolder );
+            throw $e;
+        } finally {
+            if ( $workFolder !== null ) {
+                self::deleteDirectory( $workFolder );
+            }
         }
+    }
 
-        wfDebugLog( 'PandocUltimateConverter', "convertInternal: source=$source, baseName=$baseName, format=" . ( $format ?? 'null' ) );
+    private function createTempDirectory(): string
+    {
+        $path = $this->tempFolderPath . DIRECTORY_SEPARATOR . 'pandoc-' . bin2hex( random_bytes( 16 ) );
+        if ( !mkdir( $path, 0700, true ) ) {
+            throw new \RuntimeException( 'Cannot create a temporary conversion directory.' );
+        }
+        return $path;
+    }
 
+    private function convertToWikitext(
+        string $source, ?string $format, bool $useColorProcessors, string $mediaFolder, ?string $workFolder
+    ): string {
         $fileExtension = strtolower( pathinfo( $source, PATHINFO_EXTENSION ) );
         $isDoc  = $fileExtension === 'doc';
         $isOdt  = $format === 'odt'  || $fileExtension === 'odt';
@@ -144,7 +173,7 @@ class PandocWrapper
         if ( $isDoc ) {
             wfDebugLog( 'PandocUltimateConverter', "convertInternal: converting .doc to .docx via LibreOffice for $source" );
             $preprocessor = new DOCPreprocessor( $this->libreofficeExecutablePath );
-            $source = $preprocessor->convertToDocx( $source, $mediaFolder );
+            $source = $preprocessor->convertToDocx( $source, $workFolder );
             $isDocx = true;
             $format = 'docx';
         }
@@ -177,13 +206,12 @@ class PandocWrapper
             if ( $isScanned ) {
                 // Scanned PDF: OCR produces wikitext directly — no Pandoc step needed.
                 wfDebugLog( 'PandocUltimateConverter', "convertInternal: scanned PDF detected, using OCR pipeline for $source" );
-                $text = $preprocessor->processScannedPdfFile( $source, $mediaFolder );
-                return [ 'text' => $text, 'baseName' => $baseName, 'mediaFolder' => $mediaFolder ];
+                return $preprocessor->processScannedPdfFile( $source, $workFolder );
             }
             
             // Text-based PDF: pdftohtml → HTML → Pandoc → mediawiki wikitext.
             wfDebugLog( 'PandocUltimateConverter', "convertInternal: text-based PDF detected, using pdftohtml pipeline for $source" );
-            $htmlFile = $preprocessor->processPDFFile( $source, $mediaFolder );
+            $htmlFile = $preprocessor->processPDFFile( $source, $workFolder );
 
             // Convert the intermediate HTML to mediawiki wikitext via Pandoc.
             // --resource-path tells Pandoc where to find the images referenced
@@ -194,7 +222,7 @@ class PandocWrapper
                     '--from=html',
                     '--to=mediawiki',
                     '--extract-media=' . $mediaFolder,
-                    '--resource-path=' . $mediaFolder,
+                    '--resource-path=' . $workFolder,
                 ],
                 $luaFilterArgs,
                 [ $htmlFile ]
@@ -202,21 +230,18 @@ class PandocWrapper
 
             wfDebugLog( 'PandocUltimateConverter', 'convertInternal (PDF→HTML→MW): running ' . implode( ' ', $commands ) );
 
-            $text = self::invokeShell( $commands );
-            return [ 'text' => $text, 'baseName' => $baseName, 'mediaFolder' => $mediaFolder ];
+            return self::invokeShell( $commands );
         }
 
         if ( $useColorProcessors && $isOdt ) {
             $preprocessor = new ODTColorPreprocessor( $this->pandocExecutablePath, $luaFilterArgs );
-            $text = $preprocessor->processODTFile( $source, $mediaFolder );
-            return [ 'text' => $text, 'baseName' => $baseName, 'mediaFolder' => $mediaFolder ];
+            return $preprocessor->processODTFile( $source, $mediaFolder );
         }
 
         if ( $useColorProcessors && $isDocx ) {
             wfDebugLog( 'PandocUltimateConverter', "convertInternal: using DOCX color preprocessor for $source" );
             $preprocessor = new DOCXColorPreprocessor( $this->pandocExecutablePath, $luaFilterArgs );
-            $text = $preprocessor->processDOCXFile( $source, $mediaFolder );
-            return [ 'text' => $text, 'baseName' => $baseName, 'mediaFolder' => $mediaFolder ];
+            return $preprocessor->processDOCXFile( $source, $mediaFolder );
         }
 
         // Standard Pandoc conversion
@@ -236,11 +261,7 @@ class PandocWrapper
 
         wfDebugLog( 'PandocUltimateConverter', 'convertInternal: running ' . implode( ' ', $commands ) );
 
-        return [
-            'text'        => self::invokeShell( $commands, true ),
-            'baseName'    => $baseName,
-            'mediaFolder' => $mediaFolder,
-        ];
+        return self::invokeShell( $commands, true );
     }
 
     /**
@@ -312,42 +333,58 @@ class PandocWrapper
      */
     private function uploadFile( string $file, string $baseName ): string
     {
-        $base          = wfBaseName( $file );
-        $filePageName  = $baseName . '-' . $base;
-        $title         = Title::makeTitleSafe( NS_FILE, $filePageName );
-        $image         = $this->mwServices->getRepoGroup()->getLocalRepo()->newFile( $title );
-
-        $sha1  = \FSFile::getSha1Base36FromPath( $file );
-        $dupes = $image->getRepo()->findBySha1( $sha1 );
+        $repo = $this->mwServices->getRepoGroup()->getLocalRepo();
+        $sha1 = \FSFile::getSha1Base36FromPath( $file );
+        if ( !$sha1 ) {
+            throw new \RuntimeException( 'Cannot read the extracted file: ' . wfBaseName( $file ) );
+        }
+        $dupes = $repo->findBySha1( $sha1 );
         if ( $dupes ) {
-            // Reuse existing identical file instead of uploading a duplicate
             return $dupes[0]->getName();
         }
 
-        // If a file with the same title already exists (e.g. from a previous
-        // import attempt), reuse it to avoid archive-path collisions.
-        if ( $image->exists() ) {
-            return $filePageName;
+        $name = $baseName . '-' . wfBaseName( $file );
+        $ext = pathinfo( $name, PATHINFO_EXTENSION );
+        $suffix = $ext === '' ? '' : '.' . $ext;
+        $stem = substr( $name, 0, strlen( $name ) - strlen( $suffix ) );
+        // Retain the original name if free. On a collision, preserve both
+        // files. The short fallback also handles titles over the wiki's limit.
+        foreach ( [ $name, $stem . '-' . $sha1 . $suffix, 'Pandoc-' . $sha1 . $suffix ] as $candidate ) {
+            $title = Title::makeTitleSafe( NS_FILE, $candidate );
+            if ( $title === null ) {
+                continue;
+            }
+
+            $image = $repo->newFile( $title );
+            if ( !$image->acquireFileLock( 10 )->isOK() ) {
+                throw new \RuntimeException( 'Could not lock file for upload: ' . $candidate );
+            }
+            try {
+                // A concurrent import may have used this name after findBySha1().
+                $image->load( IDBAccessObject::READ_LATEST );
+                if ( $image->exists() ) {
+                    if ( $image->getSha1() === $sha1 ) {
+                        return $image->getName();
+                    }
+                    continue;
+                }
+
+                $status = $image->upload(
+                    $file,
+                    wfMessage( 'pandocultimateconverter-history-comment' )->text(),
+                    '', 0, false, false, $this->user
+                );
+                if ( !$status->isOK() ) {
+                    throw new \RuntimeException( 'Failed to upload ' . $candidate . ': '
+                        . $status->getMessage()->text() );
+                }
+                return $image->getName();
+            } finally {
+                $image->releaseFileLock();
+            }
         }
 
-        $archive = $image->publish( $file, 0, [] );
-        if ( !$archive->isGood() ) {
-            throw new \Exception( $archive->getMessage( false, false, 'en' )->text() );
-        }
-
-        $mwProps = new \MWFileProps( $this->mwServices->getMimeAnalyzer() );
-        $status  = $image->recordUpload3(
-            $archive->value,
-            wfMessage( 'pandocultimateconverter-history-comment' )->text(),
-            '',
-            $this->user,
-            $mwProps->getPropsFromPath( $file, true )
-        );
-        if ( !$status->isOK() ) {
-            throw new \Exception( 'Failed to upload ' . $file );
-        }
-
-        return $filePageName;
+        throw new \RuntimeException( 'Could not allocate a unique file name for ' . $name );
     }
 
     /**
@@ -368,7 +405,8 @@ class PandocWrapper
         $result = self::invokeShellRaw( $cmd, $inheritEnv, $extraEnv, $cwd );
         if ( $result['exitCode'] !== 0 ) {
             throw new \RuntimeException(
-                'Shell command failed (exit ' . $result['exitCode'] . '): ' . $result['output']
+                wfBaseName( $cmd[0] ) . ' failed (exit ' . $result['exitCode'] . '): '
+                . ( trim( $result['stderr'] ) !== '' ? $result['stderr'] : $result['output'] )
             );
         }
         return $result['output'];
@@ -384,11 +422,13 @@ class PandocWrapper
      * @param bool     $inheritEnv  Pass the current process environment to the child process.
      * @param array    $extraEnv    Additional environment variables merged on top of the inherited env.
      * @param string|null $cwd      Working directory for the child process.
-     * @return array{exitCode: int, output: string}
+     * @return array{exitCode: int, output: string, stderr: string} Output contains only stdout.
      */
     public static function invokeShellRaw( array $cmd, bool $inheritEnv = false, array $extraEnv = [], ?string $cwd = null ): array
     {
-        $runner = Shell::command( $cmd )->includeStderr();
+        // A successful Pandoc run can still write warnings to stderr. Merging
+        // those streams would put the diagnostics into the imported article.
+        $runner = Shell::command( $cmd );
         $env = [];
         if ( $inheritEnv ) {
             $envArr = getenv();
@@ -406,7 +446,8 @@ class PandocWrapper
         $result = $runner->execute();
         return [
             'exitCode' => $result->getExitCode(),
-            'output'   => $result->getStdout(),
+            'output'   => (string)$result->getStdout(),
+            'stderr'   => (string)$result->getStderr(),
         ];
     }
 
@@ -418,6 +459,9 @@ class PandocWrapper
      */
     public static function deleteDirectory( string $dir ): bool
     {
+        if ( is_link( $dir ) ) {
+            return unlink( $dir );
+        }
         if ( !file_exists( $dir ) ) {
             return true;
         }

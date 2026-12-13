@@ -20,7 +20,8 @@ namespace MediaWiki\Shell {
 		class ShellResult {
 			public function __construct(
 				private int $exitCode,
-				private string $stdout
+				private string $stdout,
+				private string $stderr = ''
 			) {}
 
 			public function getExitCode(): int {
@@ -30,12 +31,17 @@ namespace MediaWiki\Shell {
 			public function getStdout(): string {
 				return $this->stdout;
 			}
+
+			public function getStderr(): string {
+				return $this->stderr;
+			}
 		}
 	}
 
 	if ( !class_exists( ShellCommand::class ) ) {
 		class ShellCommand {
 			private bool $includeStderr = false;
+			private ?string $cwd = null;
 			/** @var array<string, string>|null */
 			private ?array $env = null;
 
@@ -53,32 +59,42 @@ namespace MediaWiki\Shell {
 				return $this;
 			}
 
+			public function workingDirectory( string $cwd ): static {
+				$this->cwd = $cwd;
+				return $this;
+			}
+
 			public function execute(): ShellResult {
+				// Avoid deadlocks when a verbose child fills stderr before closing stdout.
+				$stderr = tmpfile();
+				if ( $stderr === false ) {
+					throw new \RuntimeException( 'Cannot create stderr capture file.' );
+				}
 				$spec = [
 					0 => [ 'pipe', 'r' ],
 					1 => [ 'pipe', 'w' ],
-					2 => [ 'pipe', 'w' ],
+					2 => $stderr,
 				];
 
 				// proc_open() accepts an array command on PHP 7.4+ (no shell quoting needed).
-				$proc = proc_open( $this->cmd, $spec, $pipes, null, $this->env );
+				$proc = proc_open( $this->cmd, $spec, $pipes, $this->cwd, $this->env );
 
 				if ( !is_resource( $proc ) ) {
-					return new ShellResult( 127, 'proc_open() failed to start the process' );
+					fclose( $stderr );
+					return new ShellResult( 127, '', 'proc_open() failed to start the process' );
 				}
 
 				fclose( $pipes[0] );
 				$out  = (string) stream_get_contents( $pipes[1] );
 				fclose( $pipes[1] );
-				$err  = (string) stream_get_contents( $pipes[2] );
-				fclose( $pipes[2] );
 				$code = proc_close( $proc );
+				rewind( $stderr );
+				$err = (string) stream_get_contents( $stderr );
+				fclose( $stderr );
 
-				if ( $this->includeStderr && $err !== '' ) {
-					$out .= $err;
-				}
-
-				return new ShellResult( $code, $out );
+				return $this->includeStderr
+					? new ShellResult( $code, $out . $err )
+					: new ShellResult( $code, $out, $err );
 			}
 		}
 	}

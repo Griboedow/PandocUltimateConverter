@@ -4,7 +4,7 @@ declare( strict_types=1 );
 
 namespace MediaWiki\Extension\PandocUltimateConverter\Processors;
 
-use MediaWiki\Shell\Shell;
+use MediaWiki\Extension\PandocUltimateConverter\PandocWrapper;
 
 /**
  * Preprocesses PDF files before handing off to Pandoc for conversion to
@@ -71,12 +71,7 @@ class PDFPreprocessor {
 			'PDFPreprocessor::isScannedPdf: running ' . implode( ' ', $cmd )
 		);
 
-		$result = Shell::command( $cmd )
-			->includeStderr()
-			->execute();
-
-		// pdftotext exits 0 even for scanned PDFs (just produces empty output)
-		$text = $result->getStdout();
+		$text = PandocWrapper::invokeShell( $cmd );
 
 		$isScanned = $this->classifyTextAsScanned( $text );
 
@@ -118,16 +113,7 @@ class PDFPreprocessor {
 			'PDFPreprocessor::processScannedPdfFile: running ' . implode( ' ', $ppmCmd )
 		);
 
-		$ppmResult = Shell::command( $ppmCmd )
-			->includeStderr()
-			->execute();
-
-		if ( $ppmResult->getExitCode() !== 0 ) {
-			throw new \RuntimeException(
-				'pdftoppm failed (exit ' . $ppmResult->getExitCode() . '): '
-				. $ppmResult->getStdout()
-			);
-		}
+		PandocWrapper::invokeShell( $ppmCmd );
 
 		// Collect the generated page images (sorted so pages are in order).
 		$pageImages = glob( $pagePrefix . '-*.png' );
@@ -181,18 +167,7 @@ class PDFPreprocessor {
 			'PDFPreprocessor::ocrPageImage: running ' . implode( ' ', $cmd )
 		);
 
-		$result = Shell::command( $cmd )
-			->includeStderr()
-			->execute();
-
-		if ( $result->getExitCode() !== 0 ) {
-			throw new \RuntimeException(
-				'tesseract OCR failed (exit ' . $result->getExitCode() . '): '
-				. $result->getStdout()
-			);
-		}
-
-		return $result->getStdout();
+		return PandocWrapper::invokeShell( $cmd );
 	}
 
 	/**
@@ -227,16 +202,7 @@ class PDFPreprocessor {
 			'PDFPreprocessor: running ' . implode( ' ', $cmd )
 		);
 
-		$result = Shell::command( $cmd )
-			->includeStderr()
-			->execute();
-
-		if ( $result->getExitCode() !== 0 ) {
-			throw new \RuntimeException(
-				'pdftohtml conversion failed (exit ' . $result->getExitCode() . '): '
-				. $result->getStdout()
-			);
-		}
+		PandocWrapper::invokeShell( $cmd );
 
 		// pdftohtml with -noframes -s produces <prefix>.html
 		$htmlFile = $outputPrefix . '.html';
@@ -272,11 +238,9 @@ class PDFPreprocessor {
 	 * @return bool True if the PDF appears to be a scanned (image-only) document.
 	 */
 	private function classifyTextAsScanned( string $text ): bool {
-		// Derive page count from form-feed separators inserted between pages.
-		$formFeeds = substr_count( $text, "\f" );
-		$pageCount = $formFeeds + 1;
-
-		$nonWhitespace = strlen( preg_replace( '/\s+/', '', $text ) );
+		// Poppler terminates the last page with a form feed, even for a single page.
+		$pageCount = substr_count( $text, "\f" ) + ( str_ends_with( $text, "\f" ) ? 0 : 1 );
+		$nonWhitespace = mb_strlen( preg_replace( '/\s+/u', '', $text ) ?? '', 'UTF-8' );
 		$threshold = self::TEXT_CHARS_PER_PAGE_THRESHOLD * $pageCount;
 
 		wfDebugLog(

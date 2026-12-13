@@ -59,13 +59,13 @@ class DOCPreprocessor {
 		// so use invokeShellRaw which does not throw on non-zero exit.
 		$result = PandocWrapper::invokeShellRaw( $cmd, true );
 
+		$diagnostics = trim( $result['stderr'] . "\n" . $result['output'] );
 		$baseName = pathinfo( $docFilePath, PATHINFO_FILENAME );
 		$docxPath = $outDir . DIRECTORY_SEPARATOR . $baseName . '.docx';
 
 		// Check for the output file first; only fail if it's actually missing.
 		if ( !file_exists( $docxPath ) ) {
-			$output = trim( $result['output'] );
-			$detail = $output !== '' ? $output
+			$detail = $diagnostics !== '' ? $diagnostics
 				: 'LibreOffice crashed with no output';
 			throw new \RuntimeException(
 				'LibreOffice .doc→.docx conversion failed (exit '
@@ -78,7 +78,7 @@ class DOCPreprocessor {
 				'PandocUltimateConverter',
 				'DOCPreprocessor: LibreOffice exited with code ' . $result['exitCode']
 				. ' but output file was produced; continuing. stderr/stdout: '
-				. $result['output']
+				. $diagnostics
 			);
 		}
 
