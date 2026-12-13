@@ -58,10 +58,8 @@ class ConfluenceClientTest extends TestCase {
 		$this->assertSame( 200, $this->parseStatusCode( [ 'HTTP/2 200' ] ) );
 	}
 
-	public function testParseStatusCodePicksFirstStatusLine(): void {
-		// PHP puts the final status line first (after redirect follow), but we
-		// always want to parse the first match in the array.
-		$headers = [ 'HTTP/1.1 200 OK', 'Content-Type: application/json' ];
+	public function testParseStatusCodePicksFinalResponseAfterRedirect(): void {
+		$headers = [ 'HTTP/1.1 302 Found', 'Location: /download', 'HTTP/2 200 OK', 'Content-Type: image/png' ];
 		$this->assertSame( 200, $this->parseStatusCode( $headers ) );
 	}
 
