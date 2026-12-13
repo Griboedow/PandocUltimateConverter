@@ -11,7 +11,9 @@
 require_once getenv( 'MW_INSTALL_PATH' ) . '/maintenance/Maintenance.php';
 
 use MediaWiki\Context\RequestContext;
+use MediaWiki\Extension\PandocUltimateConverter\Api\ApiConfluenceJobs;
 use MediaWiki\MediaWikiServices;
+use MediaWiki\Request\FauxRequest;
 
 class PandocSpecialPageCompatibility extends Maintenance {
 
@@ -24,6 +26,54 @@ class PandocSpecialPageCompatibility extends Maintenance {
 	private function check( bool $condition, string $message ): void {
 		if ( !$condition ) {
 			throw new RuntimeException( $message );
+		}
+	}
+
+	/** Exercise both listing paths with the actual SQLite job table on the disposable wiki. */
+	private function checkMigrationJobs( $admin, $anonymous ): void {
+		$services = MediaWikiServices::getInstance();
+		$db = $services->getConnectionProvider()->getPrimaryDatabase();
+		$fixture = [ 'job_cmd' => 'confluenceMigration', 'job_title' => 'PucJobs' . bin2hex( random_bytes( 6 ) ) ];
+		$owner = $admin->getId();
+		$rows = [];
+		// One matching job is older than a full batch of other users' jobs.
+		for ( $i = 0; $i <= 53; $i++ ) {
+			$params = [ 'spaceKey' => "TEST$i", 'apiToken' => 'never-return' ];
+			if ( $i !== 52 ) {
+				$params['userId'] = $i === 0 || $i === 53 ? $owner : $owner + 1;
+			}
+			$rows[] = $fixture + [
+				'job_namespace' => NS_MAIN, 'job_params' => serialize( $params ),
+				'job_token' => $i === 53 ? 'claimed' : '',
+			];
+		}
+		try {
+			$db->newInsertQueryBuilder()->insertInto( 'job' )->rows( $rows )->caller( __METHOD__ )->execute();
+			$expected = [ 'TEST53', 'TEST0' ];
+			foreach ( [ $admin, $anonymous ] as $user ) {
+				$page = $services->getSpecialPageFactory()->getPage( 'ConfluenceMigration' );
+				$context = new RequestContext();
+				$context->setUser( $user );
+				$context->setTitle( $page->getPageTitle() );
+				$page->setContext( $context );
+				$page->execute( null );
+				$jobs = $context->getOutput()->getJsConfigVars()['confluenceMigrationJobs'];
+				$this->check( array_column( $jobs, 'spaceKey' ) === ( $user->isRegistered() ? $expected : [] ),
+					'Initial job list must only show migrations belonging to the current registered user.' );
+			}
+			$context = new RequestContext();
+			$context->setUser( $admin );
+			$context->setRequest( new FauxRequest( [ 'action' => 'pandocconfluencejobs' ] ) );
+			$api = new ApiMain( $context );
+			$api->execute();
+			$jobs = $api->getResult()->getResultData( [ 'pandocconfluencejobs', 'jobs' ] );
+			$this->check( array_column( $jobs, 'spaceKey' ) === $expected, 'API job list must match the initial view.' );
+			$this->check( array_column( $jobs, 'status' ) === [ 'running', 'queued' ], 'Job states must be preserved.' );
+			$this->check( !str_contains( json_encode( $jobs ), 'never-return' ), 'Job list must omit credentials.' );
+			$this->check( count( ApiConfluenceJobs::fetchPendingJobs( $owner + 1 ) ) === 50, 'Limit applies per user.' );
+			$this->output( "PASS: Confluence migration job visibility and pagination\n" );
+		} finally {
+			$db->newDeleteQueryBuilder()->deleteFrom( 'job' )->where( $fixture )->caller( __METHOD__ )->execute();
 		}
 	}
 
@@ -56,6 +106,8 @@ class PandocSpecialPageCompatibility extends Maintenance {
 		} );
 
 		try {
+			$GLOBALS[$setting] = '';
+			$this->checkMigrationJobs( $admin, $anonymous );
 			foreach ( [ null, '', 'editinterface' ] as $configuredRight ) {
 				$GLOBALS[$setting] = $configuredRight;
 				$expectedRight = $configuredRight ?? '';

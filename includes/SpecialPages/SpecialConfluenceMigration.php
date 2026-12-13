@@ -71,7 +71,9 @@ class SpecialConfluenceMigration extends PandocSpecialPage {
 		$output->addModules( 'ext.PandocUltimateConverter.confluence' );
 
 		// Pre-load pending jobs so the grid renders immediately.
-		$output->addJsConfigVars( 'confluenceMigrationJobs', ApiConfluenceJobs::fetchPendingJobs() );
+		$output->addJsConfigVars( 'confluenceMigrationJobs',
+			ApiConfluenceJobs::fetchPendingJobs( $this->getUser()->getId() )
+		);
 		$output->addJsConfigVars( 'confluenceMigrationReports', ApiConfluenceJobs::fetchReportPages() );
 		$output->addJsConfigVars( 'confluenceMigrationLlmAvailable',
 			LlmPolishService::newFromConfig( $this->config ) !== null
