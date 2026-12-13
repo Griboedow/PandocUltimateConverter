@@ -8,6 +8,8 @@ use MediaWiki\Request\DerivativeRequest;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Title\Title;
 use MediaWiki\Extension\PandocUltimateConverter\Jobs\ConfluenceMigrationJob;
+use MediaWiki\Extension\PandocUltimateConverter\PandocWrapper;
+use MediaWiki\Extension\PandocUltimateConverter\SpecialPages\SpecialPandocExport;
 
 class PandocInteroperability extends Maintenance {
 	public function __construct() {
@@ -41,6 +43,112 @@ class PandocInteroperability extends Maintenance {
 			unlink( $path );
 		}
 	}
+	private function checkConfluenceCategories( $s, $admin, string $run ): void {
+		$parent = 'Manual parent ' . $run;
+		$child = 'Imported child ' . $run;
+		$other = 'Manual child ' . $run;
+		$category = 'Category:' . $parent;
+		$manual = [ $parent => 'Local article', $other => 'Local child', $category => 'Local description' ];
+		foreach ( $manual + [ $child => 'Imported text' ] as $title => $text ) {
+			$this->api( $admin, [ 'action' => 'edit', 'title' => $title, 'text' => $text, 'createonly' => true ] );
+		}
+
+		$job = new ConfluenceMigrationJob( Title::newMainPage(), [ 'overwrite' => false ] );
+		// A page may appear between the initial existence check and the write.
+		$save = new ReflectionMethod( $job, 'savePage' );
+		$blocked = false;
+		try {
+			$save->invoke( $job, $parent, 'Unwanted replacement', $s, $admin, null, true );
+		} catch ( RuntimeException $e ) {
+			$blocked = true;
+		}
+		$this->check( $blocked, 'A create-only save rejects an existing page' );
+		$pages = [
+			[ 'id' => '1', 'title' => $parent, 'parentId' => null ],
+			[ 'id' => '2', 'title' => $child, 'parentId' => '1' ],
+			[ 'id' => '3', 'title' => $other, 'parentId' => '1' ],
+		];
+		$apply = new ReflectionMethod( $job, 'applyCategories' );
+		$count = $apply->invoke( $job, $pages, '', $s, $admin, [ '2' => $child ], false );
+		DeferredUpdates::doUpdates();
+		$this->check( $count === 0, 'Existing category not counted as created' );
+		$getText = static function ( $title ) use ( $s ) {
+			return $s->getWikiPageFactory()->newFromTitle( Title::newFromText( $title ) )->getContent()->getText();
+		};
+		foreach ( $manual as $title => $text ) {
+			$this->check( $getText( $title ) === $text, 'Overwrite disabled preserves ' . $title );
+		}
+		$this->check( $getText( $child ) === "Imported text\n[[$category]]", 'New child joins its existing category' );
+	}
+	private function checkMediaImports( $s, $admin, string $run ): void {
+		$wrapper = new PandocWrapper( $s->getConfigFactory()->makeConfig( 'PandocUltimateConverter' ), $s, $admin );
+		$source = tempnam( sys_get_temp_dir(), 'puc-html-' );
+		$name = 'Import-' . $run;
+		$dirs = [];
+		try {
+			file_put_contents( $source, '<p>Article</p><img src="absent-' . $run . '.png">' );
+			for ( $i = 0; $i < 2; $i++ ) {
+				$output = $wrapper->convertInternal( $source, $name, 'html' );
+				$dirs[] = $output['mediaFolder'];
+				$this->check( str_contains( $output['text'], 'Article' ) && !str_contains( $output['text'], '[WARNING]' ),
+					'Pandoc diagnostics stay out of imported text' );
+			}
+			$this->check( $dirs[0] !== $dirs[1], 'Same-name conversions have private media folders' );
+
+			$names = [];
+			foreach ( $dirs as $index => $dir ) {
+				$path = $dir . '/diagram.png';
+				$image = imagecreatetruecolor( 2, 1 );
+				imagesetpixel( $image, 0, 0, hexdec( substr( $run, 0, 6 ) ) );
+				imagesetpixel( $image, 1, 0, hexdec( substr( $run, 6 ) ) ^ $index );
+				imagepng( $image, $path );
+				$names[] = $wrapper->processImages( $dir, $name )[realpath( $path )];
+			}
+			$this->check( $names[0] !== $names[1], 'Different files with the same name get separate wiki titles' );
+			$repo = $s->getRepoGroup()->getLocalRepo();
+			foreach ( $dirs as $index => $dir ) {
+				$path = $dir . '/diagram.png';
+				$stored = $repo->newFile( Title::makeTitleSafe( NS_FILE, $names[$index] ) );
+				$this->check( $stored->getSha1() === FSFile::getSha1Base36FromPath( $path ), 'Original image bytes preserved' );
+				$this->check( $wrapper->processImages( $dir, 'Other-' . $name )[realpath( $path )] === $names[$index],
+					'Identical content is reused across different imports' );
+			}
+			$this->checkExport( $admin, $run, $names[0] );
+		} finally {
+			unlink( $source );
+			foreach ( $dirs as $dir ) {
+				PandocWrapper::deleteDirectory( $dir );
+			}
+		}
+	}
+
+	private function checkExport( $admin, string $run, string $image ): void {
+		$first = "Guide$run/Steps";
+		$second = "Guide$run:Steps";
+		$this->api( $admin, [ 'action' => 'edit', 'title' => $first,
+			'text' => "Alpha [[$second|continue]]\n\n[[File:$image|thumb|Diagram]]" ] );
+		$this->api( $admin, [ 'action' => 'edit', 'title' => $second, 'text' => "Beta [[$first|back]]" ] );
+		$export = new SpecialPandocExport();
+		$file = ( new ReflectionMethod( $export, 'doExport' ) )->invoke( $export, [ $first, $second ], 'html' );
+		try {
+			$html = file_get_contents( $file );
+			$this->check( str_contains( $html, 'src="data:image/png;base64,' ), 'HTML includes local image bytes' );
+			$this->check( substr_count( $html, 'href="#' ) === 2, 'Combined export links both chapters' );
+		} finally {
+			PandocWrapper::deleteDirectory( dirname( $file ) );
+		}
+		$file = ( new ReflectionMethod( $export, 'doExportSeparate' ) )->invoke( $export, [ $first, $second ], 'txt' );
+		try {
+			$zip = new ZipArchive();
+			$this->check( $zip->open( $file ) === true && $zip->numFiles === 2, 'ZIP keeps both colliding titles' );
+			$this->check( str_contains( $zip->getFromIndex( 0 ), 'Alpha' ) && str_contains( $zip->getFromIndex( 1 ), 'Beta' ),
+				'ZIP entries contain the corresponding pages' );
+			$zip->close();
+		} finally {
+			PandocWrapper::deleteDirectory( dirname( $file ) );
+		}
+	}
+
 	public function execute() {
 		$s = MediaWikiServices::getInstance();
 		$db = $s->getDBLoadBalancer()->getConnection( DB_PRIMARY );
@@ -119,6 +227,7 @@ class PandocInteroperability extends Maintenance {
 				'page_title' => str_replace( ' ', '_', $title ) ], __METHOD__ );
 			$this->check( $exists === ( $action === 'approve' ), 'Moderator ' . $action . ' works after source cleanup' );
 		}
+		$this->checkConfluenceCategories( $s, $admin, $run );
 		// Invoke the job's actual completion paths, then inspect Echo's rendered API output.
 		$job = new ConfluenceMigrationJob( Title::newMainPage(), [] );
 		foreach ( [ [ 'notifyDone', [ $user, 'SUCCESS-' . $run, 3, [] ] ],
@@ -135,6 +244,7 @@ class PandocInteroperability extends Maintenance {
 		foreach ( [ 'SUCCESS-', 'PARTIAL-', 'ERROR-' ] as $prefix ) {
 			$this->check( strpos( $text, $prefix . $run ) !== false, 'Echo rendered and delivered ' . $prefix . 'to job initiator' );
 		}
+		$this->checkMediaImports( $s, $admin, $run );
 		$this->output( "ALL INTEROPERABILITY CHECKS PASSED on " . MW_VERSION . "\n" );
 	}
 }

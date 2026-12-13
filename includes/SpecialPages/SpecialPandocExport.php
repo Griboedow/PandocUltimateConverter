@@ -262,20 +262,61 @@ class SpecialPandocExport extends PandocSpecialPage {
 	 *
 	 * @param string[] $pages     Ordered list of page names.
 	 * @param string[] $wikitexts Wikitext for each page, same order as $pages.
+	 * @param bool $markChapters Mark generated headings for the export link filter.
 	 * @return string
 	 */
-	public static function buildCombinedWikitext( array $pages, array $wikitexts ): string {
+	public static function buildCombinedWikitext( array $pages, array $wikitexts, bool $markChapters = false ): string {
 		$parts = [];
 		$multi = count( $pages ) > 1;
+		// The Lua filter must distinguish chapter titles from H1s within the page.
+		$marker = $markChapters ? '<span class="puc-page"></span>' : '';
 		foreach ( $pages as $i => $pageName ) {
 			$wikitext = $wikitexts[$i] ?? '';
 			if ( $multi ) {
-				$parts[] = '= ' . wfEscapeWikiText( $pageName ) . " =\n\n" . $wikitext;
+				$parts[] = '= ' . $marker . wfEscapeWikiText( $pageName ) . " =\n\n" . $wikitext;
 			} else {
 				$parts[] = $wikitext;
 			}
 		}
 		return implode( "\n\n----\n\n", $parts );
+	}
+
+	/** Use the same filter for combined exports and the DOCX stage of PDF generation. */
+	public static function exportFilters( array $pages ): array {
+		return count( $pages ) > 1
+			? [ '--lua-filter=' . dirname( __DIR__, 2 ) . '/filters/export_wikilinks.lua' ]
+			: [];
+	}
+
+	/**
+	 * Inline only the images gathered from the wiki for this export. A general
+	 * --embed-resources would also fetch third-party resources from the server.
+	 */
+	public static function embedHtmlImages( string $html, string $mediaDir ): string {
+		$files = array_fill_keys( scandir( $mediaDir ) ?: [], true );
+		return preg_replace_callback(
+			'~(<img\b[^>]*?\ssrc=")([^"]+)(")~i',
+			static function ( array $m ) use ( $files, $mediaDir ): string {
+				$name = html_entity_decode( $m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+				if ( !isset( $files[$name] ) ) {
+					$name = rawurldecode( $name );
+				}
+				if ( !isset( $files[$name] ) || $name === '.' || $name === '..' ) {
+					return $m[0];
+				}
+				$path = $mediaDir . DIRECTORY_SEPARATOR . $name;
+				$mime = mime_content_type( $path );
+				if ( !$mime || !str_starts_with( $mime, 'image/' ) ) {
+					return $m[0];
+				}
+				$bytes = file_get_contents( $path );
+				if ( $bytes === false ) {
+					throw new \RuntimeException( 'Cannot read an exported image.' );
+				}
+				return $m[1] . 'data:' . $mime . ';base64,' . base64_encode( $bytes ) . $m[3];
+			},
+			$html
+		) ?? throw new \RuntimeException( 'Could not embed exported images.' );
 	}
 
 	/**
@@ -413,12 +454,21 @@ class SpecialPandocExport extends PandocSpecialPage {
 			foreach ( $pages as $pageName ) {
 				$singleFile = $this->doExport( [ $pageName ], $format );
 				$exportDirs[] = dirname( $singleFile );
-				$entryName = self::sanitizeFilename( $pageName ) . '.' . $formatInfo['ext'];
-				$zip->addFile( $singleFile, $entryName );
+				// Different titles such as A/B and A:B can sanitize to the same name.
+				$baseName = self::sanitizeFilename( $pageName );
+				$entryName = $baseName . '.' . $formatInfo['ext'];
+				for ( $n = 2; $zip->locateName( $entryName, \ZipArchive::FL_NOCASE ) !== false; $n++ ) {
+					$entryName = $baseName . '-' . $n . '.' . $formatInfo['ext'];
+				}
+				if ( !$zip->addFile( $singleFile, $entryName ) ) {
+					throw new \RuntimeException( 'Cannot add exported page to ZIP archive.' );
+				}
 			}
 
 			// ZipArchive reads addFile() paths on close(), so files must exist until now.
-			$zip->close();
+			if ( !$zip->close() ) {
+				throw new \RuntimeException( 'Failed to write ZIP archive.' );
+			}
 
 			// Clean up individual export temp dirs now that the ZIP is written.
 			foreach ( $exportDirs as $dir ) {
@@ -469,7 +519,6 @@ class SpecialPandocExport extends PandocSpecialPage {
 		$mediaDir = $workDir . DIRECTORY_SEPARATOR . 'media';
 		mkdir( $mediaDir, 0755, true );
 
-		$parts     = [];
 		$wikitexts = [];
 		$parser        = $this->mwServices->getParser();
 		$parserOptions = \ParserOptions::newFromAnon();
@@ -485,7 +534,7 @@ class SpecialPandocExport extends PandocSpecialPage {
 			$this->gatherImages( $wikitext, $mediaDir );
 		}
 
-		$combinedWikitext = self::buildCombinedWikitext( $pages, $wikitexts );
+		$combinedWikitext = self::buildCombinedWikitext( $pages, $wikitexts, true );
 		wfDebugLog( 'PandocUltimateConverter',
 			'runExport: combinedWikitext=' . strlen( $combinedWikitext ) . ' bytes for '
 			. count( $pages ) . ' page(s)' );
@@ -512,6 +561,7 @@ class SpecialPandocExport extends PandocSpecialPage {
 			'--resource-path=' . $mediaDir,
 			'--output=' . $outputFile,
 			'--standalone',
+			...self::exportFilters( $pages ),
 		];
 
 		// For PDF output, pass the configured engine to Pandoc.
@@ -556,6 +606,13 @@ class SpecialPandocExport extends PandocSpecialPage {
 			'TMPDIR' => $workDir,
 		], $mediaDir );
 
+		if ( $format === 'html' ) {
+			$html = file_get_contents( $outputFile );
+			if ( $html === false || file_put_contents( $outputFile, self::embedHtmlImages( $html, $mediaDir ) ) === false ) {
+				throw new \RuntimeException( 'Failed to prepare the HTML export.' );
+			}
+		}
+
 		return $outputFile;
 	}
 
@@ -585,6 +642,7 @@ class SpecialPandocExport extends PandocSpecialPage {
 			'--resource-path=' . $mediaDir,
 			'--output=' . $docxFile,
 			'--standalone',
+			...self::exportFilters( $pages ),
 		];
 
 		if ( count( $pages ) === 1 ) {
@@ -660,7 +718,7 @@ class SpecialPandocExport extends PandocSpecialPage {
 		if ( !file_exists( $pdfFile ) ) {
 			// List what LibreOffice actually produced for debugging
 			$files = implode( ', ', array_diff( scandir( $workDir ), [ '.', '..' ] ) );
-			$output = trim( $result['output'] );
+			$output = trim( $result['output'] . "\n" . $result['stderr'] );
 			$detail = $output !== '' ? $output : 'No output from LibreOffice';
 			throw new \RuntimeException(
 				'LibreOffice docx→pdf conversion failed (exit '

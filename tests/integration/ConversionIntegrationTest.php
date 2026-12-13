@@ -4,7 +4,9 @@ declare( strict_types=1 );
 
 namespace MediaWiki\Extension\PandocUltimateConverter\Tests\Integration;
 
+use MediaWiki\Extension\PandocUltimateConverter\ConfluencePageLinks;
 use MediaWiki\Extension\PandocUltimateConverter\Tests\Fixtures\DocumentFixtureFactory;
+use MediaWiki\Extension\PandocUltimateConverter\SpecialPages\SpecialPandocExport;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
@@ -71,6 +73,27 @@ class ConversionIntegrationTest extends TestCase {
 		// Mediawiki table syntax
 		$this->assertMatchesRegularExpression( '/\{\|.*wikitable|\{\|/si', $output,
 			'Table syntax should be present' );
+	}
+
+	public function testConfluencePageAndSectionLinksSurvivePandoc(): void {
+		$links = new ConfluencePageLinks(
+			'DOCS', [ 'Обзор сети' => 'Docs:Handbook/Обзор сети' ], 'https://example.test/wiki'
+		);
+		$source = '<p><ac:link><ri:page ri:content-title="Обзор сети"/></ac:link></p>'
+			. '<p><ac:link ac:anchor="Шаг 1"><ri:page ri:content-title="Обзор сети"/>'
+			. '<ac:link-body>См. <strong>примеры</strong></ac:link-body></ac:link></p>'
+			. '<ac:structured-macro ac:name="anchor"><ac:parameter ac:name="">Local</ac:parameter></ac:structured-macro>'
+			. '<p><ac:link ac:anchor="Local"><ac:plain-text-link-body><![CDATA[A & B]]></ac:plain-text-link-body></ac:link></p>'
+			. '<p><ac:link><ri:page ri:space-key="OTHER" ri:content-title="Cloud setup"/></ac:link></p>';
+		$file = $this->tmpDir . DIRECTORY_SEPARATOR . 'confluence.html';
+		file_put_contents( $file, $links->rewrite( $source ) );
+		$output = $this->runPandoc( [ $this->pandocBin, '--from=html', '--to=mediawiki', $file ] );
+
+		$this->assertStringContainsString( '[[:Docs:Handbook/Обзор_сети|Обзор сети]]', $output );
+		$this->assertStringContainsString( "[[:Docs:Handbook/Обзор_сети#Шаг_1|См. '''примеры''']]", $output );
+		$this->assertStringContainsString( '<span id="Local"></span>', $output );
+		$this->assertStringContainsString( '[[#Local|A &amp; B]]', $output );
+		$this->assertStringContainsString( '[https://example.test/wiki/display/OTHER/Cloud+setup Cloud setup]', $output );
 	}
 
 	// ------------------------------------------------------------------
@@ -164,6 +187,48 @@ class ConversionIntegrationTest extends TestCase {
 			'--to=mediawiki',
 			'/nonexistent/path/file.docx',
 		] );
+	}
+
+	public function testCombinedExportPreservesWikilinksAndLocalImages(): void {
+		$pages = [ 'Install', 'Docs:Recovery guide' ];
+		$source = SpecialPandocExport::buildCombinedWikitext( $pages, [
+			"== Steps ==\n[[:Docs:Recovery guide|restore]] [[Docs:Recovery guide#Steps|runbook]]\n\n"
+				. "[[File:Scheme.png|thumb|Topology]]\n\n[https://example.org/ external]",
+			"= Existing H1 =\n== Steps ==\n[[Install|back]] [[#Steps|here]]",
+		], true );
+		$input = $this->tmpDir . '/book.mediawiki';
+		$png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+		file_put_contents( $input, $source );
+		file_put_contents( $this->tmpDir . '/Scheme.png', base64_decode( $png ) );
+		$args = [
+			$this->pandocBin, '--from=mediawiki', '--standalone', '--metadata=title:Export',
+			'--resource-path=' . $this->tmpDir, ...SpecialPandocExport::exportFilters( $pages ), $input,
+		];
+		$html = $this->runPandoc( [ ...$args, '--to=html5' ] );
+		$html = SpecialPandocExport::embedHtmlImages( $html, $this->tmpDir );
+		$this->assertStringContainsString( 'data:image/png;base64,' . $png, $html );
+		$this->assertStringNotContainsString( 'puc-page', $html );
+		$this->assertStringContainsString( 'href="https://example.org/"', $html );
+		preg_match_all( '/<h[12] id="([^"]+)"/', $html, $headings );
+		$this->assertCount( 5, $headings[1] );
+		$targets = array_map( static fn ( $i ) => $headings[1][$i], [ 2, 4, 0, 4 ] );
+		preg_match_all( '/href="#([^"]+)"/', $html, $links );
+		$this->assertSame( $targets, $links[1] );
+
+		$docx = $this->tmpDir . '/book.docx';
+		$this->runPandoc( [ ...$args, '--to=docx', '--output=' . $docx ] );
+		$zip = new \ZipArchive();
+		$this->assertTrue( $zip->open( $docx ) );
+		$xml = new \DOMDocument();
+		$this->assertTrue( $xml->loadXML( $zip->getFromName( 'word/document.xml' ) ) );
+		$zip->close();
+		$xpath = new \DOMXPath( $xml );
+		$anchors = [];
+		foreach ( $xpath->query( '//w:hyperlink/@w:anchor' ) as $anchor ) {
+			$anchors[] = $anchor->value;
+			$this->assertSame( 1, $xpath->query( "//w:bookmarkStart[@w:name='{$anchor->value}']" )->length );
+		}
+		$this->assertSame( $targets, $anchors );
 	}
 
 	// ------------------------------------------------------------------
