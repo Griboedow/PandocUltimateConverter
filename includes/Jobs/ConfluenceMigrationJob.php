@@ -328,7 +328,11 @@ class ConfluenceMigrationJob extends Job {
 							throw new \RuntimeException( 'Cannot write attachment.' );
 						}
 						unset( $bytes );
-						$vocabulary += $wrapper->processImages( $tempDir, $baseName );
+						// This directory holds exactly one download. Match the URL
+						// in Pandoc's image placeholder, not a local filesystem path.
+						foreach ( $wrapper->processImages( $tempDir, $baseName ) as $wikiName ) {
+							$vocabulary[rawurlencode( $name )] = $wikiName;
+						}
 					} finally {
 						PandocWrapper::deleteDirectory( $tempDir );
 					}
@@ -379,7 +383,9 @@ class ConfluenceMigrationJob extends Job {
 			'/<ac:image([^>]*)>\s*<ri:attachment\s+[^>]*ri:filename="([^"]+)"[^>]*(?:\/>|>[\s\S]*?<\/ri:attachment>)\s*<\/ac:image>/si',
 			static function ( array $m ): string {
 				$attrs    = $m[1];
-				$filename = htmlspecialchars( $m[2], ENT_QUOTES );
+				// Storage uses XML entities. Pandoc expects a URL and preserves
+				// its escaping in original-image-src. Encode the filename once.
+				$filename = rawurlencode( html_entity_decode( $m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
 				$imgAttrs = "src=\"$filename\"";
 				if ( preg_match( '/ac:alt="([^"]*)"/', $attrs, $a ) ) {
 					$imgAttrs .= ' alt="' . htmlspecialchars( $a[1], ENT_QUOTES ) . '"';
