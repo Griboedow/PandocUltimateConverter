@@ -1,0 +1,98 @@
+name: PHP runtime diagnosis
+
+on:
+  push:
+    branches: [ diagnostic/php-runtime-5a6a49a ]
+
+permissions:
+  contents: read
+
+jobs:
+  login-runtime:
+    name: MW 1.42 PHP 8.2 bounded JIT comparison
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: extensions/PandocUltimateConverter
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2 from the failing run
+        with:
+          php-version: '8.2.36'
+          extensions: dom, zip, mbstring, intl, fileinfo, gd, curl, pdo_sqlite, opcache
+          coverage: none
+          ini-values: opcache.enable=1
+        env:
+          debug: 'true'
+      - name: Record PHP executable
+        run: |
+          php -v
+          PHP_EXECUTABLE="$(command -v php)"
+          readlink -f "$PHP_EXECUTABLE"
+          sha256sum "$PHP_EXECUTABLE"
+      - name: Install GDB
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends gdb
+      - name: Install MediaWiki and extension
+        run: |
+          git clone --depth 1 --branch REL1_42 https://github.com/wikimedia/mediawiki.git mediawiki
+          mv extensions/PandocUltimateConverter mediawiki/extensions/PandocUltimateConverter
+          cd mediawiki
+          if composer install --help 2>&1 | grep -q -- '--no-audit'; then
+            AUDIT_FLAG="--no-audit"
+          elif composer install --help 2>&1 | grep -q -- '--no-security-blocking'; then
+            AUDIT_FLAG="--no-security-blocking"
+          else
+            AUDIT_FLAG=""
+          fi
+          composer install --no-interaction --prefer-dist --no-dev $AUDIT_FLAG
+          cd extensions/PandocUltimateConverter
+          composer install --no-interaction --prefer-dist
+      - name: Install disposable wiki
+        run: |
+          mkdir -p /tmp/mwdb-runtime /tmp/puc-runtime-cache
+          cd mediawiki
+          php maintenance/install.php --dbtype sqlite --dbpath /tmp/mwdb-runtime \
+            --server http://127.0.0.1:8080 --scriptpath "" --lang en \
+            RuntimeWiki admin --pass adminpassword
+          git clone --depth 1 --branch REL1_42 https://github.com/wikimedia/mediawiki-skins-Vector.git skins/Vector
+          cat >> LocalSettings.php <<'PHP'
+          wfLoadExtension("PandocUltimateConverter");
+          wfLoadSkin("Vector");
+          $wgDefaultSkin = "vector-2022";
+          $wgCacheDirectory = "/tmp/puc-runtime-cache";
+          PHP
+          git rev-parse HEAD
+          git -C skins/Vector rev-parse HEAD
+          git -C extensions/PandocUltimateConverter rev-parse HEAD
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install browser
+        working-directory: mediawiki/extensions/PandocUltimateConverter/tests/playwright
+        run: |
+          npm ci
+          npx playwright install chromium --with-deps
+      - name: Run three fresh-process A/B pairs
+        timeout-minutes: 12
+        env:
+          MW_BASE_URL: http://127.0.0.1:8080
+          MW_ADMIN_USER: admin
+          MW_ADMIN_PASS: adminpassword
+        run: |
+          python3 mediawiki/extensions/PandocUltimateConverter/tests/ci/diagnose_php_runtime.py \
+            --server-root "$GITHUB_WORKSPACE/mediawiki" \
+            --database-root /tmp/mwdb-runtime \
+            --playwright-dir "$GITHUB_WORKSPACE/mediawiki/extensions/PandocUltimateConverter/tests/playwright" \
+            --artifacts /tmp/puc-runtime-diagnosis \
+            --rounds 3
+      - name: Preserve each case and any native backtrace
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: php-runtime-diagnosis
+          path: /tmp/puc-runtime-diagnosis/
+          if-no-files-found: error
