@@ -10,6 +10,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -61,8 +62,26 @@ def mediawiki_ready(url):
         return False
 
 
+def verify_php_runtime(url, expected_pid, artifact_dir):
+    """Check the HTTP SAPI itself; CLI php -i does not describe php -S OPcache."""
+    with urllib.request.urlopen(url, timeout=5) as response:
+        data = json.load(response)
+    (Path(artifact_dir) / "php-runtime.json").write_text(json.dumps(data, indent=2) + "\n")
+    if not isinstance(data, dict) or data.get("sapi") != "cli-server" or data.get("pid") != expected_pid:
+        raise ValueError("PHP runtime probe did not identify this cli-server process")
+    if data.get("opcache_extension_loaded") is not True or data.get("opcache_enabled") is not True:
+        raise ValueError("This CI server requires enabled OPcache with JIT disabled")
+    ini = data.get("ini", {})
+    if ini.get("opcache.jit") != "disable" or ini.get("opcache.jit_buffer_size") != "0":
+        raise ValueError("PHP HTTP runtime did not apply JIT disable/buffer_size=0")
+    jit = data.get("jit")
+    if not isinstance(jit, dict) or jit.get("on") is not False or jit.get("enabled") is not False:
+        raise ValueError("PHP HTTP runtime still reports JIT enabled or on, or has no verifiable status")
+    print("PHP HTTP runtime: " + json.dumps(data), flush=True)
+
+
 def supervise(server_command, client_command, *, server_cwd, client_cwd,
-              ready_url, artifact_dir, ready_timeout=30, test_timeout=900):
+              ready_url, artifact_dir, ready_timeout=30, test_timeout=900, runtime_url=None):
     """Return the test status, or fail explicitly when the server is unavailable."""
     artifact_dir = Path(artifact_dir)
     artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -90,6 +109,13 @@ def supervise(server_command, client_command, *, server_cwd, client_cwd,
             if server.poll() is not None:
                 report["outcome"] = "server_exited_before_ready"
             elif report["ready"]:
+                if runtime_url:
+                    report["outcome"] = "runtime_verification_failed"
+                    verify_php_runtime(runtime_url, server.pid, artifact_dir)
+                    report["runtime_verified"] = True
+                    if server.poll() is not None:
+                        report["outcome"] = "server_exited_before_tests"
+                        raise ValueError("PHP server exited after its runtime probe")
                 print("MediaWiki API ready; starting browser tests", flush=True)
                 client = subprocess.Popen(client_command, cwd=client_cwd, start_new_session=True)
                 deadline = time.monotonic() + test_timeout
@@ -150,12 +176,22 @@ def main():
     def interrupt(_signum, _frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupt)
-    return supervise(
-        [args.php, "-d", "max_execution_time=0", "-S", f"127.0.0.1:{address.port}"], command,
-        server_cwd=args.server_root, client_cwd=Path.cwd(),
-        ready_url=args.base_url.rstrip("/") + "/api.php?action=query&meta=siteinfo&format=json",
-        artifact_dir=args.artifacts, ready_timeout=args.ready_timeout, test_timeout=args.test_timeout,
-    )
+    # This disposable endpoint exposes selected runtime settings, never phpinfo/env.
+    # Its random name avoids overwriting anything in the MediaWiki checkout.
+    with tempfile.NamedTemporaryFile(prefix="puc-ci-runtime-", suffix=".php",
+                                     dir=args.server_root, delete=False) as probe:
+        probe.write(Path(__file__).with_name("php_runtime.php").read_bytes())
+    try:
+        return supervise(
+            [args.php, "-d", "max_execution_time=0", "-d", "opcache.jit=disable",
+             "-d", "opcache.jit_buffer_size=0", "-S", f"127.0.0.1:{address.port}"], command,
+            server_cwd=args.server_root, client_cwd=Path.cwd(),
+            ready_url=args.base_url.rstrip("/") + "/api.php?action=query&meta=siteinfo&format=json",
+            artifact_dir=args.artifacts, ready_timeout=args.ready_timeout, test_timeout=args.test_timeout,
+            runtime_url=args.base_url.rstrip("/") + "/" + Path(probe.name).name,
+        )
+    finally:
+        Path(probe.name).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

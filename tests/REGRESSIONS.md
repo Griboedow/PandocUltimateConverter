@@ -94,6 +94,23 @@ registered session. Browser downloads must retain document/table content.
 ODT text is read from its native XML because the Pandoc 3.5 ODT reader loses
 table header text present in the generated file.
 
+The browser CI server requires the OPcache extension enabled. It starts PHP with
+`-d opcache.jit=disable -d opcache.jit_buffer_size=0`, leaving ordinary OPcache
+enabled. Before starting Playwright it fetches a temporary PHP endpoint from the
+same HTTP process and saves `php-runtime.json`: process ID, `cli-server` SAPI,
+PHP/Zend versions, loaded extensions, selected INI settings and actual
+`opcache_get_status(false)` JIT status. The job fails if this is another process,
+OPcache is disabled, or JIT is still enabled/on. The endpoint is removed during
+cleanup; the snapshot contains neither environment variables nor `phpinfo()`.
+The supervisor tests also require PHP with OPcache and verify these settings over
+real HTTP, including a negative control with function JIT enabled.
+
+Disabling JIT is a provisional runtime workaround following a native `SIGSEGV`
+observed in the MW 1.42/PHP 8.2 browser job. The captured signal establishes that
+the PHP process crashed; it does not identify the native defect or prove JIT was
+the cause. A successful JIT-disabled run is evidence for that configuration,
+not a replacement for the failed attempt or a native backtrace.
+
 `server-lifecycle.json` distinguishes a server exit from intentional cleanup and
 records both processes' exit codes and signals. Failed tests retain traces,
 screenshots, video, request failures and HTML/JSON reports. Artifact names include

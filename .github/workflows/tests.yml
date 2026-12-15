@@ -16,7 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Verify startup, readiness, server death and test exit status
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: opcache
+          coverage: none
+      - name: Verify startup, readiness, server death, exit status and HTTP JIT settings
         run: python3 -m unittest discover -s tests/ci -p 'test_*.py' -v
 
   # ---------------------------------------------------------------------------
@@ -365,6 +370,7 @@ jobs:
   # ---------------------------------------------------------------------------
   e2e-mw:
     name: E2E tests (MW ${{ matrix.mw }}, PHP ${{ matrix.php }})
+    timeout-minutes: 35
     # Playwright 1.58.2 cannot install browser dependencies on Ubuntu 26.04.
     runs-on: ubuntu-24.04
 
@@ -387,7 +393,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: dom, zip, mbstring, intl, fileinfo, gd, curl, pdo_sqlite
+          extensions: dom, zip, mbstring, intl, fileinfo, gd, curl, pdo_sqlite, opcache
           coverage: none
 
       - name: Clone MediaWiki ${{ matrix.mw }}
@@ -424,6 +430,7 @@ jobs:
           pandoc --version
 
       - name: Install optional tools (poppler, tesseract, libreoffice, texlive)
+        timeout-minutes: 20
         run: |
           sudo apt-get update -q
           # poppler-utils               → pdftohtml, pdftotext, pdftoppm  (PDF import)
