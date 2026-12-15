@@ -47,3 +47,10 @@ coverage/
 coverage.xml
 coverage.html
 tests/_check_extra.php
+
+# Browser test diagnostics and Python supervisor bytecode
+tests/ci/__pycache__/
+tests/playwright/playwright-report/
+tests/playwright/playwright-results.json
+tests/playwright/test-results/
+tests/playwright/screenshots/

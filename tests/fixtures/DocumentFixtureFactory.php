@@ -518,6 +518,61 @@ XML
 		file_put_contents( $destPath, $body );
 	}
 
+	/**
+	 * Create a two-page scanned PDF with no text layer.
+	 *
+	 * GD's built-in font makes this independent of installed fonts and of
+	 * ImageMagick's PDF security policy. The words are intentionally distinct
+	 * so a test can detect missing pages, page reordering, and blank OCR output.
+	 */
+	public static function createScannedPdf( string $destPath ): void {
+		$objects = [
+			'<< /Type /Catalog /Pages 2 0 R >>',
+			'<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>',
+		];
+		foreach ( [ 'FIRST PAGE ALPHA', 'SECOND PAGE OMEGA' ] as $index => $label ) {
+			$small = imagecreatetruecolor( 360, 100 );
+			imagefill( $small, 0, 0, 0xffffff );
+			imagestring( $small, 5, 28, 38, $label, 0 );
+			$image = imagecreatetruecolor( 1440, 400 );
+			imagecopyresized( $image, $small, 0, 0, 0, 0, 1440, 400, 360, 100 );
+			imagedestroy( $small );
+			$pixels = '';
+			for ( $y = 0; $y < 400; $y++ ) {
+				for ( $x = 0; $x < 1440; $x++ ) {
+					$rgb = imagecolorat( $image, $x, $y );
+					$pixels .= chr( ( $rgb >> 16 ) & 255 ) . chr( ( $rgb >> 8 ) & 255 ) . chr( $rgb & 255 );
+				}
+			}
+			imagedestroy( $image );
+			$pixels = gzcompress( $pixels );
+			$contentNumber = 4 + $index * 3;
+			$imageNumber = $contentNumber + 1;
+			$objects[] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 220] '
+				. '/Resources << /XObject << /Scan ' . $imageNumber . ' 0 R >> >> '
+				. '/Contents ' . $contentNumber . ' 0 R >>';
+			$stream = 'q 576 0 0 160 18 30 cm /Scan Do Q';
+			$objects[] = '<< /Length ' . strlen( $stream ) . ">>\nstream\n" . $stream . "\nendstream";
+			$objects[] = '<< /Type /XObject /Subtype /Image /Width 1440 /Height 400 '
+				. '/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length '
+				. strlen( $pixels ) . ">>\nstream\n" . $pixels . "\nendstream";
+		}
+		$body = "%PDF-1.4\n";
+		$offsets = [];
+		foreach ( $objects as $index => $object ) {
+			$offsets[] = strlen( $body );
+			$body .= ( $index + 1 ) . " 0 obj\n" . $object . "\nendobj\n";
+		}
+		$xref = strlen( $body );
+		$size = count( $objects ) + 1;
+		$body .= "xref\n0 $size\n0000000000 65535 f \n";
+		foreach ( $offsets as $offset ) {
+			$body .= sprintf( "%010d 00000 n \n", $offset );
+		}
+		$body .= "trailer\n<< /Size $size /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n";
+		file_put_contents( $destPath, $body );
+	}
+
 	// ------------------------------------------------------------------
 	// Internal helpers
 	// ------------------------------------------------------------------

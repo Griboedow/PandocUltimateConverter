@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, 'test/**' ]
   pull_request:
     branches: [ main, master ]
 
@@ -11,6 +11,14 @@ permissions:
   contents: read
 
 jobs:
+  browser-runner:
+    name: Browser server lifecycle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify startup, readiness, server death and test exit status
+        run: python3 -m unittest discover -s tests/ci -p 'test_*.py' -v
+
   # ---------------------------------------------------------------------------
   # i18n completeness — no PHP required; runs once on any ubuntu runner
   # ---------------------------------------------------------------------------
@@ -53,7 +61,7 @@ jobs:
         run: composer install --no-interaction --prefer-dist
 
       - name: Run unit tests
-        run: ./vendor/bin/phpunit --testsuite unit
+        run: ./vendor/bin/phpunit --testsuite unit --fail-on-skipped
 
   # ---------------------------------------------------------------------------
   # Integration tests — require Pandoc; run on current PHP only
@@ -90,7 +98,7 @@ jobs:
           pandoc --version
 
       - name: Run integration tests
-        run: ./vendor/bin/phpunit --testsuite integration
+        run: ./vendor/bin/phpunit --testsuite integration --fail-on-skipped
 
   windows:
     name: Windows conversion tests (Pandoc 3.7.0.2)
@@ -116,6 +124,8 @@ jobs:
       - name: Exercise Windows paths, links, images and tool diagnostics
         shell: pwsh
         run: |
+          php vendor/bin/phpunit --testsuite unit --filter testRepackageKeepsNestedPathsWhenTempPathExpands --fail-on-skipped
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           php vendor/bin/phpunit --testsuite integration --fail-on-skipped
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           php vendor/bin/phpunit -c phpunit-e2e.xml.dist --filter 'testShellSeparates|testPdfDetectionAndOcr|testDocxColor|testOdtColor' --fail-on-skipped
@@ -350,9 +360,8 @@ jobs:
   #   MW 1.45 / PHP 8.3
   #   MW 1.46 / PHP 8.3
   #
-  # After the tests run, exported binary files (DOCX, ODT, PDF) are rendered
-  # to PNG screenshots using LibreOffice + pdftoppm so reviewers can see the
-  # actual visual output in the uploaded artifacts.
+  # Conversion artifacts, browser failures and server lifecycle evidence are
+  # preserved per run attempt so a later successful rerun cannot hide them.
   # ---------------------------------------------------------------------------
   e2e-mw:
     name: E2E tests (MW ${{ matrix.mw }}, PHP ${{ matrix.php }})
@@ -378,7 +387,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: dom, zip, mbstring, intl, fileinfo, gd
+          extensions: dom, zip, mbstring, intl, fileinfo, gd, curl, pdo_sqlite
           coverage: none
 
       - name: Clone MediaWiki ${{ matrix.mw }}
@@ -442,16 +451,16 @@ jobs:
         env:
           E2E_ARTIFACTS_DIR: /tmp/pandoc-e2e-artifacts
         working-directory: mediawiki/extensions/PandocUltimateConverter
-        run: ./vendor/bin/phpunit -c phpunit-e2e.xml.dist --testdox
+        run: ./vendor/bin/phpunit -c phpunit-e2e.xml.dist --testdox --fail-on-skipped
 
       # -------------------------------------------------------------------
-      # Set up a real MediaWiki instance for the Playwright Web UI tests.
+      # Set up a real MediaWiki instance for regression scripts and Playwright.
       # The PHPUnit e2e tests above run against stubs; they do not need a
       # database.  The Playwright tests hit a live HTTP server, so we
       # bootstrap MW here (SQLite, port 8080) after the pipeline tests.
       # -------------------------------------------------------------------
 
-      - name: Set up MediaWiki database for Playwright tests
+      - name: Set up MediaWiki database for regression and browser tests
         run: |
           cd mediawiki
           php maintenance/install.php \
@@ -467,48 +476,22 @@ jobs:
           echo '$wgDebugLogFile = "/tmp/mw-debug.log";' >> LocalSettings.php
           echo '$wgEnableUploads = true; $wgFileExtensions[] = "docx";' >> LocalSettings.php
 
-      - name: Create content page for page-tools screenshot
-        run: |
-          export MW_INSTALL_PATH="${GITHUB_WORKSPACE}/mediawiki"
-          cat > /tmp/create-ui-test-page.php << 'PHPEOF'
-          <?php
-          $IP = getenv( 'MW_INSTALL_PATH' );
-          require_once "$IP/maintenance/Maintenance.php";
-          class CreateUITestPage extends Maintenance {
-              public function __construct() { parent::__construct(); }
-              public function execute() {
-                  $s   = \MediaWiki\MediaWikiServices::getInstance();
-                  $t   = $s->getTitleFactory()->newFromText( 'PandocUITestPage' );
-                  $p   = $s->getWikiPageFactory()->newFromTitle( $t );
-                  $u   = $s->getUserFactory()->newFromName( 'admin' );
-                  $upd = $p->newPageUpdater( $u );
-                  $upd->setContent(
-                      \MediaWiki\Revision\SlotRecord::MAIN,
-                      \ContentHandler::makeContent( '= UI Test Page =\n\nUsed for Web UI screenshots.', $t )
-                  );
-                  $upd->saveRevision( \CommentStoreComment::newUnsavedComment( 'UI screenshot setup' ) );
-                  $this->output( $upd->wasSuccessful() ? "PAGE_CREATED\n" : "PAGE_CREATION_FAILED\n" );
-              }
-          }
-          $maintClass = CreateUITestPage::class;
-          require_once RUN_MAINTENANCE_IF_MAIN;
-          PHPEOF
-          php /tmp/create-ui-test-page.php
+      - name: Real PDF, DOC and OCR imports, file uploads and cleanup
+        env:
+          MW_INSTALL_PATH: ${{ github.workspace }}/mediawiki
+        run: php mediawiki/extensions/PandocUltimateConverter/tests/pipeline-regressions.php --artifacts=/tmp/pandoc-pipeline-artifacts
 
-      - name: Start PHP built-in web server
+      - name: Real Confluence Cloud and Server imports
+        env:
+          MW_INSTALL_PATH: ${{ github.workspace }}/mediawiki
         run: |
-          cd mediawiki
-          nohup php -d max_execution_time=0 -S 127.0.0.1:8080 > /tmp/php-server.log 2>&1 &
-          echo "PHP server PID: $!"
-          # Wait up to 30 s for the server to respond
-          for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:8080/index.php -o /dev/null; then
-              echo "Server ready after ${i}s"
-              break
-            fi
-            echo "Waiting... (${i}/30)"
-            sleep 1
-          done
+          printf '127.0.0.1 puc-fixture.atlassian.net\n' | sudo tee -a /etc/hosts
+          php mediawiki/extensions/PandocUltimateConverter/tests/confluence-regressions.php --artifacts=/tmp/pandoc-confluence-artifacts
+
+      - name: LLM errors preserve the original import in the wiki
+        env:
+          MW_INSTALL_PATH: ${{ github.workspace }}/mediawiki
+        run: php mediawiki/extensions/PandocUltimateConverter/tests/llm-persistence.php --artifacts=/tmp/pandoc-llm-artifacts
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -524,8 +507,7 @@ jobs:
         working-directory: mediawiki/extensions/PandocUltimateConverter/tests/playwright
         run: npx playwright install chromium --with-deps
 
-      - name: Run Playwright Web UI screenshot tests
-        if: always()
+      - name: Run browser tests with supervised PHP server
         working-directory: mediawiki/extensions/PandocUltimateConverter/tests/playwright
         env:
           MW_BASE_URL: http://127.0.0.1:8080
@@ -534,23 +516,28 @@ jobs:
           UI_SCREENSHOTS_DIR: /tmp/pandoc-ui-screenshots
         run: |
           mkdir -p /tmp/pandoc-ui-screenshots
-          npx playwright test
-          echo "=== Screenshots ==="
-          ls -lh /tmp/pandoc-ui-screenshots/ || true
+          python3 ../ci/browser_runner.py \
+            --server-root "$GITHUB_WORKSPACE/mediawiki" \
+            --artifacts /tmp/pandoc-browser-artifacts \
+            -- npx playwright test
 
       - name: Upload conversion artifacts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-mw-artifacts-mw-${{ matrix.mw }}
-          path: /tmp/pandoc-e2e-artifacts/
+          name: e2e-mw-artifacts-mw-${{ matrix.mw }}-attempt-${{ github.run_attempt }}
+          path: |
+            /tmp/pandoc-e2e-artifacts/
+            /tmp/pandoc-pipeline-artifacts/
+            /tmp/pandoc-confluence-artifacts/
+            /tmp/pandoc-llm-artifacts/
           if-no-files-found: warn
 
       - name: Upload Web UI screenshots
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ui-screenshots-mw-${{ matrix.mw }}
+          name: ui-screenshots-mw-${{ matrix.mw }}-attempt-${{ github.run_attempt }}
           path: /tmp/pandoc-ui-screenshots/
           if-no-files-found: warn
 
@@ -558,8 +545,19 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: extension-logs-mw-${{ matrix.mw }}
+          name: extension-logs-mw-${{ matrix.mw }}-attempt-${{ github.run_attempt }}
           path: |
-            /tmp/php-server.log
+            /tmp/pandoc-browser-artifacts/
             /tmp/mw-debug.log
+          if-no-files-found: warn
+
+      - name: Upload browser traces, reports and failed requests
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-diagnostics-mw-${{ matrix.mw }}-attempt-${{ github.run_attempt }}
+          path: |
+            mediawiki/extensions/PandocUltimateConverter/tests/playwright/test-results/
+            mediawiki/extensions/PandocUltimateConverter/tests/playwright/playwright-report/
+            mediawiki/extensions/PandocUltimateConverter/tests/playwright/playwright-results.json
           if-no-files-found: warn

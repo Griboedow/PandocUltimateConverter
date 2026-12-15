@@ -19,31 +19,16 @@
  * UI_SCREENSHOTS_DIR   Directory to save screenshots into           (default: ./screenshots)
  */
 
-const { test } = require( '@playwright/test' );
+const { test, expect } = require( '../fixtures' );
 const path = require( 'path' );
 const fs = require( 'fs' );
 
-const BASE_URL = process.env.MW_BASE_URL || 'http://localhost:8080';
-const ADMIN_USER = process.env.MW_ADMIN_USER || 'admin';
-const ADMIN_PASS = process.env.MW_ADMIN_PASS || 'adminpassword';
+const { BASE_URL, login, createWikiPage } = require( '../helpers/wiki' );
 const SCREENSHOTS_DIR =
 	process.env.UI_SCREENSHOTS_DIR || path.join( __dirname, '..', 'screenshots' );
 
 if ( !fs.existsSync( SCREENSHOTS_DIR ) ) {
 	fs.mkdirSync( SCREENSHOTS_DIR, { recursive: true } );
-}
-
-/**
- * Log in to MediaWiki as admin.
- *
- * @param {import('@playwright/test').Page} page
- */
-async function login( page ) {
-	await page.goto( `${ BASE_URL }/index.php?title=Special:UserLogin` );
-	await page.locator( '#wpName1' ).fill( ADMIN_USER );
-	await page.locator( '#wpPassword1' ).fill( ADMIN_PASS );
-	await page.locator( '#wpLoginAttempt' ).click();
-	await page.waitForLoadState( 'networkidle', { timeout: 30_000 } );
 }
 
 test.describe( 'PandocUltimateConverter Web UI', () => {
@@ -66,15 +51,14 @@ test.describe( 'PandocUltimateConverter Web UI', () => {
 		const urlsTab = page
 			.locator( '.cdx-tabs__list button', { hasText: 'URLs' } )
 			.first();
-		if ( await urlsTab.isVisible() ) {
-			await urlsTab.click();
-		}
+		await expect( urlsTab ).toBeVisible();
+		await urlsTab.click();
 
 		// Type a sample URL to show a post-interaction state
 		const textarea = page.locator( '.mw-pandoc-url-input__textarea' );
-		if ( await textarea.isVisible() ) {
-			await textarea.fill( 'https://en.wikipedia.org/wiki/Pandoc' );
-		}
+		await expect( textarea ).toBeVisible();
+		await textarea.fill( 'https://en.wikipedia.org/wiki/Pandoc' );
+		await expect( textarea ).toHaveValue( 'https://en.wikipedia.org/wiki/Pandoc' );
 
 		await page.screenshot( {
 			path: path.join( SCREENSHOTS_DIR, 'import-page.png' ),
@@ -96,9 +80,9 @@ test.describe( 'PandocUltimateConverter Web UI', () => {
 		const pageInput = page
 			.locator( '.mw-pandoc-page-search__lookup input' )
 			.first();
-		if ( await pageInput.isVisible() ) {
-			await pageInput.fill( 'Main Page' );
-		}
+		await expect( pageInput ).toBeVisible();
+		await pageInput.fill( 'Main Page' );
+		await expect( pageInput ).toHaveValue( 'Main Page' );
 
 		await page.screenshot( {
 			path: path.join( SCREENSHOTS_DIR, 'export-page.png' ),
@@ -107,7 +91,7 @@ test.describe( 'PandocUltimateConverter Web UI', () => {
 	} );
 
 	test( 'page tools — Export action in page toolbar', async ( { page } ) => {
-		// PandocUITestPage is created by the CI setup step before Playwright runs.
+		await createWikiPage( page, 'PandocUITestPage', '= UI Test Page =\n\nUsed for Web UI screenshots.' );
 		await page.goto( `${ BASE_URL }/index.php?title=PandocUITestPage`, {
 			waitUntil: 'networkidle',
 		} );
@@ -120,10 +104,12 @@ test.describe( 'PandocUltimateConverter Web UI', () => {
 					'[data-event-name="ui.dropdown-p-cactions"]'
 			)
 			.first();
-		if ( await cactionsToggle.isVisible() ) {
+		const exportAction = page.locator( '#ca-pandocexport a' );
+		await expect( exportAction ).toHaveAttribute( 'href', /Special(?::|%3A)PandocExport/ );
+		if ( !await exportAction.isVisible() && await cactionsToggle.isVisible() ) {
 			await cactionsToggle.click();
-			await page.waitForTimeout( 500 );
 		}
+		await expect( exportAction ).toBeVisible();
 
 		await page.screenshot( {
 			path: path.join( SCREENSHOTS_DIR, 'page-tools.png' ),

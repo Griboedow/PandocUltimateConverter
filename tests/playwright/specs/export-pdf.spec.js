@@ -15,7 +15,7 @@
  * The downloaded PDF is saved to UI_SCREENSHOTS_DIR so CI uploads it as an
  * artifact alongside the UI screenshots.
  *
- * A test page is created via the MediaWiki API in beforeAll so the test is
+ * A test page is created via the MediaWiki API before each test so the test is
  * fully self-contained and does not require pre-seeded wiki data.
  *
  * Environment variables
@@ -26,23 +26,25 @@
  * UI_SCREENSHOTS_DIR Directory where the PDF artifact is saved    (default: ./screenshots)
  */
 
-const { test, expect } = require( '@playwright/test' );
+const { test, expect } = require( '../fixtures' );
+const { execFileSync } = require( 'child_process' );
 const path = require( 'path' );
 const fs = require( 'fs' );
 
-const BASE_URL = process.env.MW_BASE_URL || 'http://localhost:8080';
-const ADMIN_USER = process.env.MW_ADMIN_USER || 'admin';
-const ADMIN_PASS = process.env.MW_ADMIN_PASS || 'adminpassword';
+const { BASE_URL, login, createWikiPage } = require( '../helpers/wiki' );
 const ARTIFACTS_DIR =
 	process.env.UI_SCREENSHOTS_DIR || path.join( __dirname, '..', 'screenshots' );
 
 /** Title of the wiki page created for the PDF export test. */
 const PDF_TEST_PAGE = 'PandocPdfExportTestPage';
+const PDF_SENTINEL = 'PandocPdfExportSentinel42';
 
 /** Wikitext content of the test page — includes headings, formatting, lists and a table. */
 const PDF_TEST_CONTENT = `= PDF Export Test =
 
 This is '''bold''' and ''italic'' text used to verify the PDF export pipeline.
+
+${ PDF_SENTINEL }
 
 == Section One ==
 
@@ -61,70 +63,12 @@ This is '''bold''' and ''italic'' text used to verify the PDF export pipeline.
 |}
 `;
 
-/**
- * Log in to MediaWiki as admin.
- *
- * @param {import('@playwright/test').Page} page
- */
-async function login( page ) {
-	await page.goto( `${ BASE_URL }/index.php?title=Special:UserLogin` );
-	await page.locator( '#wpName1' ).fill( ADMIN_USER );
-	await page.locator( '#wpPassword1' ).fill( ADMIN_PASS );
-	await page.locator( '#wpLoginAttempt' ).click();
-	await page.waitForLoadState( 'networkidle', { timeout: 30_000 } );
-}
-
-/**
- * Retrieve a CSRF token from the MediaWiki API.
- *
- * @param {import('@playwright/test').Page} page Logged-in page.
- * @returns {Promise<string>}
- */
-async function getCsrfToken( page ) {
-	const resp = await page.request.get(
-		`${ BASE_URL }/api.php?action=query&meta=tokens&type=csrf&format=json`
-	);
-	const body = await resp.json();
-	return body.query.tokens.csrftoken;
-}
-
-/**
- * Create (or overwrite) a wiki page via the MediaWiki API.
- *
- * @param {import('@playwright/test').Page} page Logged-in page.
- * @param {string} title   Page title.
- * @param {string} content Wikitext content.
- */
-async function createWikiPage( page, title, content ) {
-	const token = await getCsrfToken( page );
-	const resp = await page.request.post( `${ BASE_URL }/api.php`, {
-		form: {
-			action: 'edit',
-			title,
-			text: content,
-			token,
-			format: 'json',
-		},
-	} );
-	const body = await resp.json();
-	if ( !body.edit || ( body.edit.result !== 'Success' && body.edit.nochange === undefined ) ) {
-		throw new Error( `Failed to create page "${ title }": ${ JSON.stringify( body ) }` );
-	}
-}
-
 test.describe( 'PandocExport — PDF export (full LibreOffice pipeline)', () => {
 
-	// Create the test page once before all tests in this suite.
-	test.beforeAll( async ( { browser } ) => {
-		const ctx = await browser.newContext();
-		const page = await ctx.newPage();
-		await login( page );
-		await createWikiPage( page, PDF_TEST_PAGE, PDF_TEST_CONTENT );
-		await ctx.close();
-	} );
-
+	// Keep fixture setup in the traced test context, including failed logins.
 	test.beforeEach( async ( { page } ) => {
 		await login( page );
+		await createWikiPage( page, PDF_TEST_PAGE, PDF_TEST_CONTENT );
 	} );
 
 	test( 'exports a single wiki page to PDF via the web UI', async ( { page } ) => {
@@ -169,6 +113,12 @@ test.describe( 'PandocExport — PDF export (full LibreOffice pipeline)', () => 
 		const buffer = fs.readFileSync( artifactPath );
 		const magic = buffer.slice( 0, 4 ).toString( 'latin1' );
 		expect( magic ).toBe( '%PDF' );
+		const text = execFileSync( 'pdftotext', [ artifactPath, '-' ], {
+			encoding: 'utf8', timeout: 30_000,
+		} );
+		for ( const expected of [ PDF_SENTINEL, 'Section One', 'Section Two', 'Value 1' ] ) {
+			expect( text, `PDF must preserve ${ expected }` ).toContain( expected );
+		}
 	} );
 
 } );

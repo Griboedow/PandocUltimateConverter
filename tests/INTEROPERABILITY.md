@@ -1,4 +1,4 @@
-# Moderation and Echo verification (0.7.4)
+# Moderation and Echo verification
 
 Issues: #71 (Moderation and temporary DOCX cleanup), #69 (Confluence Echo delivery).
 The initial Echo work from #70 is included, with actual hook registration and delivery tests.
@@ -54,8 +54,13 @@ output for all three completion paths. It includes `.tmp` source input.
 no LLM polish for pending edits, retry without duplicate upload, and upload failures.
 
 `.github/workflows/interoperability.yml` runs these checks on MediaWiki
-1.43.11, 1.44.6, 1.45.6 and 1.46.2. The existing suite also covers unit tests on PHP
+1.43.11, 1.44.6, 1.45.6 and 1.46.2 with both values of `CapitalLinks`.
+The existing suite also covers unit tests on PHP
 8.1/8.2/8.3, Pandoc 3.1.11/3.5, and MediaWiki 1.42–1.46 smoke and browser tests.
+
+See [REGRESSIONS.md](REGRESSIONS.md) for the full import pipeline, concurrent
+uploads, local Confluence HTTP fixtures, LLM persistence, native export-content
+checks and supervised browser lifecycle added after the December testing audit.
 
 ## Local XAMPP verification
 

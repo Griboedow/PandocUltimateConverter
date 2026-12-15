@@ -8,7 +8,7 @@
  *   2. Type the page name into the CdxLookup input
  *   3. Select the target format in the CdxSelect dropdown
  *   4. Click the Export button and capture the browser download event
- *   5. Verify the downloaded file has the expected structure
+ *   5. Verify the downloaded file has the expected structure and page/table text
  *
  * Formats covered
  * ---------------
@@ -22,7 +22,7 @@
  * PDF is covered separately in export-pdf.spec.js because it requires
  * LibreOffice and a much longer timeout.
  *
- * A test page is created via the MediaWiki API in beforeAll so the tests are
+ * A test page is created via the MediaWiki API before each test so the tests are
  * fully self-contained and do not require pre-seeded wiki data.
  *
  * Environment variables
@@ -33,13 +33,12 @@
  * UI_SCREENSHOTS_DIR Directory where downloaded artifacts are saved (default: ./screenshots)
  */
 
-const { test, expect } = require( '@playwright/test' );
+const { test, expect } = require( '../fixtures' );
+const { execFileSync } = require( 'child_process' );
 const path = require( 'path' );
 const fs = require( 'fs' );
 
-const BASE_URL = process.env.MW_BASE_URL || 'http://localhost:8080';
-const ADMIN_USER = process.env.MW_ADMIN_USER || 'admin';
-const ADMIN_PASS = process.env.MW_ADMIN_PASS || 'adminpassword';
+const { BASE_URL, login, createWikiPage } = require( '../helpers/wiki' );
 const ARTIFACTS_DIR =
 	process.env.UI_SCREENSHOTS_DIR || path.join( __dirname, '..', 'screenshots' );
 
@@ -67,57 +66,6 @@ ${ EXPORT_SENTINEL }
 | Value 1  || Value 2
 |}
 `;
-
-/**
- * Log in to MediaWiki as admin.
- *
- * @param {import('@playwright/test').Page} page
- */
-async function login( page ) {
-	await page.goto( `${ BASE_URL }/index.php?title=Special:UserLogin` );
-	await page.locator( '#wpName1' ).fill( ADMIN_USER );
-	await page.locator( '#wpPassword1' ).fill( ADMIN_PASS );
-	await page.locator( '#wpLoginAttempt' ).click();
-	await page.waitForLoadState( 'networkidle', { timeout: 30_000 } );
-}
-
-/**
- * Retrieve a CSRF token from the MediaWiki API.
- *
- * @param {import('@playwright/test').Page} page Logged-in page.
- * @returns {Promise<string>}
- */
-async function getCsrfToken( page ) {
-	const resp = await page.request.get(
-		`${ BASE_URL }/api.php?action=query&meta=tokens&type=csrf&format=json`
-	);
-	const body = await resp.json();
-	return body.query.tokens.csrftoken;
-}
-
-/**
- * Create (or overwrite) a wiki page via the MediaWiki API.
- *
- * @param {import('@playwright/test').Page} page Logged-in page.
- * @param {string} title   Page title.
- * @param {string} content Wikitext content.
- */
-async function createWikiPage( page, title, content ) {
-	const token = await getCsrfToken( page );
-	const resp = await page.request.post( `${ BASE_URL }/api.php`, {
-		form: {
-			action: 'edit',
-			title,
-			text: content,
-			token,
-			format: 'json',
-		},
-	} );
-	const body = await resp.json();
-	if ( !body.edit || ( body.edit.result !== 'Success' && body.edit.nochange === undefined ) ) {
-		throw new Error( `Failed to create page "${ title }": ${ JSON.stringify( body ) }` );
-	}
-}
 
 /**
  * Export a single wiki page via the Special:PandocExport web UI and return
@@ -155,21 +103,24 @@ async function exportViaWebUi( page, title, format, artifact ) {
 	const download = await downloadPromise;
 	await download.saveAs( artifactPath );
 
-	return fs.readFileSync( artifactPath );
+	const buffer = fs.readFileSync( artifactPath );
+	const reader = path.extname( artifact ).slice( 1 );
+	const text = reader === 'txt' ? buffer.toString( 'utf8' ) : execFileSync(
+		'pandoc', [ '--from', reader, '--to', 'plain', artifactPath ],
+		{ encoding: 'utf8', timeout: 30_000 }
+	);
+	// A valid container with missing page content must fail too.
+	for ( const expected of [ EXPORT_SENTINEL, 'Column A', 'Value 1', 'Item one' ] ) {
+		expect( text, `${ artifact } must preserve ${ expected }` ).toContain( expected );
+	}
+	return buffer;
 }
 
 test.describe( 'PandocExport — format exports via web UI', () => {
 
-	test.beforeAll( async ( { browser } ) => {
-		const ctx = await browser.newContext();
-		const page = await ctx.newPage();
-		await login( page );
-		await createWikiPage( page, EXPORT_TEST_PAGE, EXPORT_TEST_CONTENT );
-		await ctx.close();
-	} );
-
 	test.beforeEach( async ( { page } ) => {
 		await login( page );
+		await createWikiPage( page, EXPORT_TEST_PAGE, EXPORT_TEST_CONTENT );
 	} );
 
 	// ------------------------------------------------------------------

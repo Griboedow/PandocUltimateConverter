@@ -2,7 +2,7 @@ name: Extension interoperability
 on:
   pull_request:
   push:
-    branches: [main, fix/moderation-echo]
+    branches: [main, fix/moderation-echo, 'test/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,15 +18,18 @@ jobs:
       - run: npm ci && npm test
         working-directory: tests/js
   extensions:
+    name: MW ${{ matrix.wiki.series }} / CapitalLinks=${{ matrix.capital_links }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
+        # Moderation requires MW >= 1.43. Real MW 1.42 uploads run in Tests/e2e-mw.
+        wiki:
           - { version: '1.43.11', branch: REL1_43, series: '1.43' }
           - { version: '1.44.6', branch: REL1_44, series: '1.44' }
           - { version: '1.45.6', branch: REL1_45, series: '1.45' }
           - { version: '1.46.2', branch: REL1_46, series: '1.46' }
+        capital_links: [true, false]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -34,19 +37,19 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-          extensions: dom, zip, mbstring, intl, fileinfo, gd, pdo_sqlite
+          extensions: dom, zip, mbstring, intl, fileinfo, gd, curl, pdo_sqlite
           coverage: none
       - name: Install MediaWiki, Echo, Moderation and Pandoc
         run: |
-          curl -fsSL https://releases.wikimedia.org/mediawiki/${{ matrix.series }}/mediawiki-${{ matrix.version }}.tar.gz | tar xz
-          mv mediawiki-${{ matrix.version }} wiki
+          curl -fsSL https://releases.wikimedia.org/mediawiki/${{ matrix.wiki.series }}/mediawiki-${{ matrix.wiki.version }}.tar.gz | tar xz
+          mv mediawiki-${{ matrix.wiki.version }} wiki
           mv extension wiki/extensions/PandocUltimateConverter
           if [ ! -f wiki/extensions/Echo/extension.json ]; then
-            git clone --depth 1 --branch ${{ matrix.branch }} https://github.com/wikimedia/mediawiki-extensions-Echo.git wiki/extensions/Echo
+            git clone --depth 1 --branch ${{ matrix.wiki.branch }} https://github.com/wikimedia/mediawiki-extensions-Echo.git wiki/extensions/Echo
           fi
           git clone --depth 1 https://github.com/edwardspec/mediawiki-moderation.git wiki/extensions/Moderation
           sudo apt-get update -qq
-          sudo apt-get install -y pandoc
+          sudo apt-get install -y pandoc libreoffice-writer poppler-utils python3-pypdf
           mkdir -p /tmp/pandoc-test-db wiki/cache/pandoc wiki/images
           cd wiki
           php maintenance/install.php --dbtype sqlite --dbpath /tmp/pandoc-test-db --server http://localhost --scriptpath '' --pass Pandoc-CI-Only-123 TestPandoc Admin
@@ -54,6 +57,7 @@ jobs:
           wfLoadExtension( 'PandocUltimateConverter' );
           wfLoadExtension( 'Echo' );
           wfLoadExtension( 'Moderation' );
+          $wgCapitalLinks = ${{ matrix.capital_links }};
           $wgEnableUploads = true;
           $wgFileExtensions[] = 'docx';
           $wgPandocUltimateConverter_PandocExecutablePath = 'pandoc';
@@ -61,6 +65,7 @@ jobs:
           $wgGroupPermissions['sysop']['moderation'] = true;
           $wgGroupPermissions['sysop']['skip-moderation'] = true;
           $wgEchoUseJobQueue = false;
+          $wgDebugLogFile = '/tmp/pandoc-interop-debug.log';
           PHP
           php maintenance/update.php --quick
       - name: Real conversion, moderation decisions, cleanup and Echo delivery
@@ -68,3 +73,19 @@ jobs:
           printf '# Import test\n\nPreserved text with **bold**.\n\n| Left | Right |\n| --- | --- |\n| Alpha | Beta |\n' | pandoc -f markdown -o /tmp/source.docx
           export MW_INSTALL_PATH="$GITHUB_WORKSPACE/wiki"
           php wiki/extensions/PandocUltimateConverter/tests/extension-interoperability.php --fixture /tmp/source.docx
+
+      - name: Export content and link destinations survive all document formats
+        env:
+          MW_INSTALL_PATH: ${{ github.workspace }}/wiki
+          PUC_PDF_PYTHON: /usr/bin/python3
+        run: php wiki/extensions/PandocUltimateConverter/tests/export-regressions.php --artifacts=/tmp/pandoc-export-artifacts
+
+      - name: Upload interoperability evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: interoperability-mw-${{ matrix.wiki.series }}-capital-${{ matrix.capital_links }}-attempt-${{ github.run_attempt }}
+          path: |
+            /tmp/pandoc-export-artifacts/
+            /tmp/pandoc-interop-debug.log
+          if-no-files-found: warn

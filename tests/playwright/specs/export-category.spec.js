@@ -7,7 +7,7 @@
  *   1. Exports all pages from a category when a "Category:…" title is requested.
  *   2. Excludes pages that are NOT members of the requested category.
  *
- * Test pages are created via the MediaWiki API in beforeAll so the tests are
+ * Test pages are created via the MediaWiki API before each test so the tests are
  * fully self-contained and do not require pre-seeded wiki data.
  *
  * Environment variables
@@ -17,11 +17,9 @@
  * MW_ADMIN_PASS   Admin password                               (default: adminpassword)
  */
 
-const { test, expect } = require( '@playwright/test' );
+const { test, expect } = require( '../fixtures' );
 
-const BASE_URL = process.env.MW_BASE_URL || 'http://localhost:8080';
-const ADMIN_USER = process.env.MW_ADMIN_USER || 'admin';
-const ADMIN_PASS = process.env.MW_ADMIN_PASS || 'adminpassword';
+const { BASE_URL, login, createWikiPage } = require( '../helpers/wiki' );
 
 /** Category used for the export test. */
 const TEST_CATEGORY = 'PandocExportTestCategory';
@@ -48,63 +46,10 @@ const NON_CAT_PAGE = {
 	sentinel: 'PandocNoCatExportSentinelGamma',
 };
 
-/**
- * Log in to MediaWiki as admin.
- *
- * @param {import('@playwright/test').Page} page
- */
-async function login( page ) {
-	await page.goto( `${ BASE_URL }/index.php?title=Special:UserLogin` );
-	await page.locator( '#wpName1' ).fill( ADMIN_USER );
-	await page.locator( '#wpPassword1' ).fill( ADMIN_PASS );
-	await page.locator( '#wpLoginAttempt' ).click();
-	await page.waitForLoadState( 'networkidle', { timeout: 30_000 } );
-}
-
-/**
- * Retrieve a CSRF token from the MediaWiki API.
- *
- * @param {import('@playwright/test').Page} page Logged-in page.
- * @returns {Promise<string>}
- */
-async function getCsrfToken( page ) {
-	const resp = await page.request.get(
-		`${ BASE_URL }/api.php?action=query&meta=tokens&type=csrf&format=json`
-	);
-	const body = await resp.json();
-	return body.query.tokens.csrftoken;
-}
-
-/**
- * Create (or overwrite) a wiki page via the MediaWiki API.
- *
- * @param {import('@playwright/test').Page} page Logged-in page.
- * @param {string} title   Page title.
- * @param {string} content Wikitext content.
- */
-async function createWikiPage( page, title, content ) {
-	const token = await getCsrfToken( page );
-	const resp = await page.request.post( `${ BASE_URL }/api.php`, {
-		form: {
-			action: 'edit',
-			title,
-			text: content,
-			token,
-			format: 'json',
-		},
-	} );
-	const body = await resp.json();
-	if ( !body.edit || ( body.edit.result !== 'Success' && body.edit.nochange === undefined ) ) {
-		throw new Error( `Failed to create page "${ title }": ${ JSON.stringify( body ) }` );
-	}
-}
-
 test.describe( 'PandocExport — category export', () => {
 
-	// Create test pages once before all tests in this suite.
-	test.beforeAll( async ( { browser } ) => {
-		const ctx = await browser.newContext();
-		const page = await ctx.newPage();
+	// Keep fixture setup in the traced test context, including failed logins.
+	test.beforeEach( async ( { page } ) => {
 		await login( page );
 
 		// Two pages belonging to the test category.
@@ -126,11 +71,6 @@ test.describe( 'PandocExport — category export', () => {
 			`= ${ NON_CAT_PAGE.title } =\n\n${ NON_CAT_PAGE.sentinel }`
 		);
 
-		await ctx.close();
-	} );
-
-	test.beforeEach( async ( { page } ) => {
-		await login( page );
 	} );
 
 	test( 'exports both category pages and excludes non-member pages', async ( { page } ) => {

@@ -223,18 +223,15 @@ class ImportE2ETest extends TestCase {
 		$pdftotext = $this->findBinary( 'pdftotext' );
 		$pdftoppm  = $this->findBinary( 'pdftoppm' );
 		$tesseract = $this->findBinary( 'tesseract' );
-		$convert   = $this->findBinary( 'convert' ); // ImageMagick
-
-		if ( $pdftotext === '' || $pdftoppm === '' || $tesseract === '' || $convert === '' ) {
+		if ( $pdftotext === '' || $pdftoppm === '' || $tesseract === '' ) {
 			$this->markTestSkipped(
-				'poppler-utils, tesseract-ocr, and ImageMagick (convert) are all required for the OCR test.'
+				'poppler-utils and tesseract-ocr with English data are required for the OCR test.'
 			);
 		}
 
-		// Build an image-only PDF (no text layer) using ImageMagick
 		$scannedPdf = $this->tmpDir . DIRECTORY_SEPARATOR . 'scanned.pdf';
-		$this->createImageOnlyPdf( $scannedPdf, $convert );
-		$this->assertFileExists( $scannedPdf, 'ImageMagick should create a scanned PDF' );
+		DocumentFixtureFactory::createScannedPdf( $scannedPdf );
+		$this->assertFileExists( $scannedPdf );
 
 		$preprocessor = new PDFPreprocessor(
 			$this->findBinary( 'pdftohtml' ),
@@ -255,7 +252,14 @@ class ImportE2ETest extends TestCase {
 		// Save artifact
 		file_put_contents( $this->artifactsDir . '/import-pdf-ocr.mediawiki', $wikitextOutput );
 
-		$this->assertNotEmpty( $wikitextOutput, 'OCR should produce some wikitext output' );
+		$this->assertMatchesRegularExpression(
+			'/FIRST PAGE ALPHA\s+----\s+SECOND PAGE OMEGA/s',
+			$wikitextOutput,
+			'OCR must preserve the text and order of both scanned pages'
+		);
+		$this->assertSame( 1, substr_count( $wikitextOutput, '----' ) );
+		$this->assertStringNotContainsString( '[[File:', $wikitextOutput );
+		$this->assertDoesNotMatchRegularExpression( '/----\s*$/', $wikitextOutput );
 	}
 
 	// ------------------------------------------------------------------
@@ -273,13 +277,15 @@ class ImportE2ETest extends TestCase {
 		DocumentFixtureFactory::createDocx( $docxFile );
 
 		$docFile = $this->convertDocxToDoc( $docxFile, $libreoffice );
-		if ( $docFile === '' ) {
-			$this->markTestSkipped( 'LibreOffice could not produce a .doc file from the DOCX fixture.' );
-		}
+		$this->assertNotSame( '', $docFile, 'Installed LibreOffice must produce the legacy DOC fixture.' );
 
 		// Use DOCPreprocessor to convert .doc → .docx (the production code path)
+		// A separate empty output directory prevents the original DOCX fixture
+		// from disguising a failed reverse conversion as a successful output.
+		$outputDir = $this->tmpDir . DIRECTORY_SEPARATOR . 'doc-conversion';
+		mkdir( $outputDir );
 		$preprocessor   = new DOCPreprocessor( $libreoffice );
-		$resultDocxPath = $preprocessor->convertToDocx( $docFile, $this->tmpDir );
+		$resultDocxPath = $preprocessor->convertToDocx( $docFile, $outputDir );
 		$this->assertFileExists( $resultDocxPath, 'DOCPreprocessor must produce a .docx file' );
 
 		// Convert the resulting DOCX to MediaWiki wikitext
@@ -334,47 +340,6 @@ class ImportE2ETest extends TestCase {
 			}
 		}
 		return '';
-	}
-
-	/**
-	 * Create an image-only PDF using ImageMagick (no text extraction layer).
-	 */
-	private function createImageOnlyPdf( string $destPdf, string $convert ): void {
-		$pngPath = $this->tmpDir . DIRECTORY_SEPARATOR . 'scanned_page.png';
-
-		// Try with a font; fall back to fontless if ImageMagick can't find the font
-		$textDrawCmds = [
-			[ '-font', 'DejaVu-Sans',  '-draw', 'text 0,0 "OCR Test Page"' ],
-			[ '-font', 'Helvetica',    '-draw', 'text 0,0 "OCR Test Page"' ],
-			[ '-draw', 'text 100,150 "OCR Test Page"' ],
-		];
-
-		foreach ( $textDrawCmds as $extra ) {
-			$cmd = array_merge(
-				[ $convert, '-size', '1000x300', 'xc:white', '-pointsize', '36', '-fill', 'black', '-gravity', 'Center' ],
-				$extra,
-				[ $pngPath ]
-			);
-			exec( implode( ' ', array_map( 'escapeshellarg', $cmd ) ) . ' 2>/dev/null', $unusedOutput, $code );
-			if ( $code === 0 && file_exists( $pngPath ) ) {
-				break;
-			}
-		}
-
-		if ( !file_exists( $pngPath ) ) {
-			// Last resort: use GD to create a white PNG
-			if ( function_exists( 'imagecreate' ) ) {
-				$img   = imagecreate( 1000, 300 );
-				$white = imagecolorallocate( $img, 255, 255, 255 );
-				imagefilledrectangle( $img, 0, 0, 999, 299, $white );
-				imagepng( $img, $pngPath );
-				imagedestroy( $img );
-			}
-		}
-
-		if ( file_exists( $pngPath ) ) {
-			exec( implode( ' ', array_map( 'escapeshellarg', [ $convert, $pngPath, $destPdf ] ) ) . ' 2>/dev/null' );
-		}
 	}
 
 	/**

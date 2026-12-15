@@ -46,5 +46,35 @@ function Pandoc(doc)
         page = owners[i]
         doc.blocks[i] = block:walk({ Link = resolve })
     end
-    return doc
+    if FORMAT ~= 'rtf' then return doc end
+
+    -- Pandoc's RTF writer emits fragment URLs but no heading bookmarks.
+    -- Use short ASCII names: page IDs may contain punctuation or Unicode that
+    -- is unsuitable for an RTF bookmark. The map also keeps colliding titles
+    -- distinct after Pandoc has assigned their actual unique identifiers.
+    local bookmarks, count = {}, 0
+    doc = doc:walk({ Header = function(header)
+        local id = header.identifier
+        if id == '' or bookmarks[id] then return end
+        count = count + 1
+        local name = 'puc_bookmark_' .. count
+        bookmarks[id] = name
+        local content = header.content
+        content:insert(1, pandoc.RawInline('rtf', '{\\*\\bkmkstart ' .. name .. '}'))
+        content:insert(pandoc.RawInline('rtf', '{\\*\\bkmkend ' .. name .. '}'))
+        header.content = content
+        return header
+    end })
+    return doc:walk({ Link = function(link)
+        if link.target:sub(1, 1) ~= '#' then return end
+        local name = bookmarks[link.target:sub(2)]
+        if not name then return end
+        -- Retain the original inlines so bold/italic labels, images and Unicode
+        -- still pass through Pandoc's RTF writer. Only the field is raw RTF.
+        local content = link.content
+        content:insert(1, pandoc.RawInline('rtf',
+            '{\\field{\\*\\fldinst{HYPERLINK \\\\l "' .. name .. '"}}{\\fldrslt{\\ul '))
+        content:insert(pandoc.RawInline('rtf', '}}}'))
+        return content
+    end })
 end
