@@ -78,7 +78,7 @@ jobs:
         env:
           MW_INSTALL_PATH: ${{ github.workspace }}/wiki
           PUC_PDF_PYTHON: /usr/bin/python3
-        run: php wiki/extensions/PandocUltimateConverter/tests/export-regressions.php --artifacts=/tmp/pandoc-export-artifacts
+        run: php wiki/extensions/PandocUltimateConverter/tests/export-regressions.php --artifacts=/tmp/pandoc-export-artifacts --expected-capital-links=${{ matrix.capital_links }}
 
       - name: Upload interoperability evidence
         if: always()

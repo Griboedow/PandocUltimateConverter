@@ -15,6 +15,7 @@ class PandocExportRegressions extends Maintenance {
 	public function __construct() {
 		parent::__construct();
 		$this->addOption( 'artifacts', 'Generated documents and verification evidence', false, true );
+		$this->addOption( 'expected-capital-links', 'Assert the requested matrix setting: true or false', false, true );
 	}
 
 	private function edit( $user, string $title, string $text ): void {
@@ -35,6 +36,19 @@ class PandocExportRegressions extends Maintenance {
 
 	public function execute() {
 		$services = MediaWikiServices::getInstance();
+		$capitalLinks = (bool)$services->getMainConfig()->get( 'CapitalLinks' );
+		$expectedCapitalLinks = null;
+		if ( $this->hasOption( 'expected-capital-links' ) ) {
+			$option = $this->getOption( 'expected-capital-links' );
+			if ( !in_array( $option, [ 'true', 'false' ], true ) ) {
+				throw new RuntimeException( '--expected-capital-links must be true or false.' );
+			}
+			$expectedCapitalLinks = $option === 'true';
+			if ( $capitalLinks !== $expectedCapitalLinks ) {
+				throw new RuntimeException( 'Effective CapitalLinks differs from the requested CI matrix setting.' );
+			}
+		}
+		$this->output( 'CONFIG: CapitalLinks=' . ( $capitalLinks ? 'true' : 'false' ) . "\n" );
 		$user = $services->getUserFactory()->newFromName( 'Admin' );
 		if ( !$user || !$user->isRegistered() ) {
 			throw new RuntimeException( 'Run only on a disposable wiki with an Admin account.' );
@@ -64,6 +78,10 @@ class PandocExportRegressions extends Maintenance {
 		$first = 'Audit' . $run . '/Steps';
 		$second = 'Audit' . $run . ':Steps';
 		$alias = lcfirst( $second );
+		$aliasIsSame = Title::newFromText( $alias )->equals( Title::newFromText( $second ) );
+		if ( $expectedCapitalLinks !== null && $aliasIsSame !== $expectedCapitalLinks ) {
+			throw new RuntimeException( 'Actual title normalization differs from the requested CI matrix setting.' );
+		}
 		$this->edit( $user, $first, "Alpha source chapter.\n\n[[$second|'''continue''']] [[$alias|''next'']] "
 			. "[[$second#Steps|section]] [[$alias#Steps]]\n\n<nowiki>[[$alias#Steps]]</nowiki>\n\n"
 			. "{| class=\"wikitable\"\n! Key !! Value\n|-\n| Amber || Cedar\n|}\n\n"
@@ -72,7 +90,7 @@ class PandocExportRegressions extends Maintenance {
 		$manifest = [
 			'mediawiki' => MW_VERSION, 'php' => PHP_VERSION,
 			'first' => $first, 'second' => $second, 'alias' => $alias,
-			'alias_is_same' => Title::newFromText( $alias )->equals( Title::newFromText( $second ) ),
+			'capital_links' => $capitalLinks, 'alias_is_same' => $aliasIsSame,
 			'image_sha256' => hash_file( 'sha256', $source ),
 			'image_rgb' => implode( '', array_map( static fn ( $rgb ) => sprintf( '%06x', $rgb ), $pixels ) ),
 			'formats' => [ 'html', 'docx', 'odt', 'epub', 'rtf', 'pdf' ],

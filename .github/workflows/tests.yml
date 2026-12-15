@@ -476,6 +476,13 @@ jobs:
           echo '$wgDebugLogFile = "/tmp/mw-debug.log";' >> LocalSettings.php
           echo '$wgEnableUploads = true; $wgFileExtensions[] = "docx";' >> LocalSettings.php
 
+      - name: Install Vector skin for browser tests
+        run: |
+          git clone --depth 1 --branch "${{ matrix.mw_branch }}" \
+            https://github.com/wikimedia/mediawiki-skins-Vector.git mediawiki/skins/Vector
+          echo 'wfLoadSkin("Vector");' >> mediawiki/LocalSettings.php
+          echo '$wgDefaultSkin = "vector-2022";' >> mediawiki/LocalSettings.php
+
       - name: Real PDF, DOC and OCR imports, file uploads and cleanup
         env:
           MW_INSTALL_PATH: ${{ github.workspace }}/mediawiki

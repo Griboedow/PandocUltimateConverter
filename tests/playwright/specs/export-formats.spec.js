@@ -105,10 +105,19 @@ async function exportViaWebUi( page, title, format, artifact ) {
 
 	const buffer = fs.readFileSync( artifactPath );
 	const reader = path.extname( artifact ).slice( 1 );
-	const text = reader === 'txt' ? buffer.toString( 'utf8' ) : execFileSync(
-		'pandoc', [ '--from', reader, '--to', 'plain', artifactPath ],
-		{ encoding: 'utf8', timeout: 30_000 }
-	);
+	let text;
+	if ( reader === 'txt' ) {
+		text = buffer.toString( 'utf8' );
+	} else if ( reader === 'odt' ) {
+		// Pandoc 3.5's ODT reader drops table-header-rows. Inspect the document XML
+		// directly so a reader bug cannot hide or falsely report missing headers.
+		text = execFileSync( 'python3', [
+			path.join( __dirname, '..', 'helpers', 'read-odt.py' ), artifactPath,
+		], { encoding: 'utf8', timeout: 30_000 } );
+	} else {
+		text = execFileSync( 'pandoc', [ '--from', reader, '--to', 'plain', artifactPath ],
+			{ encoding: 'utf8', timeout: 30_000 } );
+	}
 	// A valid container with missing page content must fail too.
 	for ( const expected of [ EXPORT_SENTINEL, 'Column A', 'Value 1', 'Item one' ] ) {
 		expect( text, `${ artifact } must preserve ${ expected }` ).toContain( expected );

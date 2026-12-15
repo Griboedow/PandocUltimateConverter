@@ -96,18 +96,14 @@ test.describe( 'PandocUltimateConverter Web UI', () => {
 			waitUntil: 'networkidle',
 		} );
 
-		// In Vector 2022 the additional page actions live in the #p-cactions dropdown.
-		// Open it so the "Export" entry is visible in the screenshot.
-		const cactionsToggle = page
-			.locator(
-				'#p-cactions .vector-menu-heading, #p-cactions-label, ' +
-					'[data-event-name="ui.dropdown-p-cactions"]'
-			)
-			.first();
+		// Vector 2022 places #p-cactions inside its Tools menu. The visible label
+		// toggles the real dropdown checkbox in Vector's Dropdown/Open template.
 		const exportAction = page.locator( '#ca-pandocexport a' );
 		await expect( exportAction ).toHaveAttribute( 'href', /Special(?::|%3A)PandocExport/ );
-		if ( !await exportAction.isVisible() && await cactionsToggle.isVisible() ) {
-			await cactionsToggle.click();
+		if ( !await exportAction.isVisible() ) {
+			const toolsToggle = page.locator( '#vector-page-tools-dropdown-label' );
+			await expect( toolsToggle ).toBeVisible();
+			await toolsToggle.click();
 		}
 		await expect( exportAction ).toBeVisible();
 

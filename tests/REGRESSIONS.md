@@ -54,12 +54,14 @@ containing `pypdf` with `PUC_PDF_PYTHON` if needed:
 
 ```sh
 PUC_PDF_PYTHON=/usr/bin/python3 php tests/export-regressions.php \
-  --artifacts=/tmp/puc-export
+  --expected-capital-links=true --artifacts=/tmp/puc-export
 ```
 
 Run the export check once with `$wgCapitalLinks = true` and once with it set to
-`false` before MediaWiki bootstrap. The manifest records the actual MediaWiki
-title comparison. The document oracle reads native ZIP/XML, HTML, RTF fields
+`false` before MediaWiki bootstrap, passing the matching `--expected-capital-links`
+argument. CI asserts both the effective configuration and actual title comparison
+against its requested matrix value. The manifest records both. The document
+oracle reads native ZIP/XML, HTML, RTF fields
 and PDF annotations; it does not use Pandoc to read back its own output. PDF
 destinations are checked against independently extracted heading coordinates,
 and the embedded image is checked pixel for pixel.
@@ -69,6 +71,11 @@ Lua filter now adds native RTF bookmarks and local hyperlink fields, retaining
 the original label formatting. Other output formats follow the existing path.
 
 ## Browser lifecycle and failure evidence
+
+Install and load the Vector skin from the matching MediaWiki release branch and
+set `$wgDefaultSkin = 'vector-2022'`. A core Git checkout contains no installed
+skin; the browser job installs Vector explicitly. The toolbar check opens its
+Tools menu and requires an actual visible export link.
 
 ```sh
 python3 -m unittest discover -s tests/ci -p 'test_*.py' -v
@@ -84,6 +91,8 @@ The supervisor owns PHP and Playwright in the same CI step. Readiness requires
 an actual `query.general` API response, not an installer or login page. It does
 not restart PHP or rerun failed tests. Browser login must establish the expected
 registered session. Browser downloads must retain document/table content.
+ODT text is read from its native XML because the Pandoc 3.5 ODT reader loses
+table header text present in the generated file.
 
 `server-lifecycle.json` distinguishes a server exit from intentional cleanup and
 records both processes' exit codes and signals. Failed tests retain traces,
